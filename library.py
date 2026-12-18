@@ -1,12 +1,8 @@
-"""本地收藏库及微信只读同步适配器。"""
+"""本地收藏库。"""
 import datetime as dt
 import hashlib
 import json
-import os
-from pathlib import Path
-import shutil
 import sqlite3
-import subprocess
 
 
 def value(row, *keys):
@@ -35,20 +31,6 @@ def date_string(raw):
         return moment.strftime("%Y-%m-%d %H:%M:%S")
     except (ValueError, OverflowError, OSError):
         return ""
-
-
-def extract_rows(payload):
-    if isinstance(payload, list):
-        return payload
-    if not isinstance(payload, dict):
-        raise ValueError("无法识别收藏数据格式。")
-    if payload.get("ok") is False:
-        error = payload.get("error", {})
-        raise ValueError(as_text(error))
-    for key in ("favorites", "records", "items", "data"):
-        if key in payload:
-            return extract_rows(payload[key])
-    raise ValueError("JSON 中没有收藏列表。")
 
 
 TYPES = {"1": "文字", "2": "图片", "3": "语音", "4": "视频",
@@ -170,41 +152,3 @@ class Library:
             return self.db.execute("DELETE FROM favorites WHERE deleted=1").rowcount
 
 
-def find_wechat_cli():
-    executable = shutil.which("wechat-cli")
-    if not executable:
-        for candidate in (
-            Path(__file__).resolve().parent / "wechat-cli" / "wechat-cli.exe",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "wechat-cli" / "wechat-cli.exe",
-        ):
-            if candidate.is_file():
-                executable = str(candidate)
-                break
-    return executable
-
-
-def read_wechat(executable=None):
-    executable = executable or find_wechat_cli()
-    if not executable:
-        raise ValueError("未找到 Windows 版 wechat-cli。当前发布页仅提供 macOS 软件包；可通过连接设置选择已有 Windows 组件，或导入收藏 JSON。")
-    rows, seen = [], set()
-    offset, limit = 0, 100
-    while True:
-        result = subprocess.run([executable, "favorites", "--limit", str(limit),
-                                 "--offset", str(offset)], capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=120,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode:
-            raise ValueError(result.stderr.strip() or result.stdout.strip() or "微信读取失败。")
-        payload = json.loads(result.stdout)
-        page = extract_rows(payload)
-        data = payload.get("data", {}) if isinstance(payload, dict) else {}
-        query = data.get("query", {}) if isinstance(data, dict) else {}
-        fingerprint = json.dumps(page, sort_keys=True, ensure_ascii=False)
-        if fingerprint in seen:
-            raise ValueError("同步分页返回重复内容，请检查同步组件版本。")
-        seen.add(fingerprint)
-        rows.extend(page)
-        if not page or not query.get("has_more", len(page) >= limit):
-            return rows
-        offset += len(page)

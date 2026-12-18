@@ -8,10 +8,10 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 import webbrowser
 
-from library import Library, extract_rows, find_wechat_cli, read_wechat
+from library import Library
 from wechat_ui import activate_weixin, capture_favorites
 
 
@@ -41,15 +41,6 @@ class App(tk.Tk):
         self.current = None
         self.records = {}
         self.results = queue.Queue()
-        self.settings_file = ROOT / "connection.json"
-        self.connection = {}
-        if self.settings_file.exists():
-            try:
-                self.connection = json.loads(self.settings_file.read_text(encoding="utf-8"))
-                if not isinstance(self.connection, dict):
-                    self.connection = {}
-            except (OSError, ValueError):
-                pass
         self.search = tk.StringVar()
         self.kind = tk.StringVar(value="全部类型")
         self.start = tk.StringVar()
@@ -89,8 +80,6 @@ class App(tk.Tk):
                  font=("Microsoft YaHei UI", 11)).pack(side="left", padx=18)
         self.sync_button = ttk.Button(header, text="同步微信收藏", style="Accent.TButton", command=self.sync)
         self.sync_button.pack(side="right")
-        ttk.Button(header, text="连接设置", command=self.connection_settings).pack(side="right", padx=(6, 0))
-        ttk.Button(header, text="导入 JSON", command=self.import_json).pack(side="right", padx=10)
 
         filters = ttk.Frame(self, padding=(24, 20, 24, 12))
         filters.pack(fill="x")
@@ -272,7 +261,7 @@ class App(tk.Tk):
             if deleted:
                 self.body.insert("1.0", "回收站中没有匹配的收藏。")
             else:
-                self.body.insert("1.0", "没有匹配的收藏。首次使用请同步微信收藏或导入 JSON。")
+                self.body.insert("1.0", "没有匹配的收藏。首次使用请同步微信收藏。")
         self.body.config(state="disabled")
         self.tags.set(row["tags"] if row else "")
         self.note.delete("1.0", "end")
@@ -413,100 +402,32 @@ class App(tk.Tk):
         self.status.set(f"同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条。")
         return added, updated, total
 
-    def import_json(self):
-        file = filedialog.askopenfilename(filetypes=[("JSON 文件", "*.json")])
-        if not file:
-            return
-        try:
-            self.ingest(extract_rows(json.loads(Path(file).read_text(encoding="utf-8-sig"))))
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("导入失败", str(exc))
-
     def sync(self):
-        export_file = self.connection.get("export")
-        executable = self.connection.get("cli")
-        ui_mode = not export_file and not executable
         auto_page = self.auto_page.get()
         copy_links = self.copy_links.get()
-        known_urls = self.library.known_article_urls() if copy_links and ui_mode else {}
+        known_urls = self.library.known_article_urls() if copy_links else {}
         self.sync_button.config(state="disabled")
-        self.status.set("正在读取收藏导出文件…" if export_file else "正在读取微信收藏，请稍候…")
-        if ui_mode and (auto_page or copy_links):
+        self.status.set("正在读取微信收藏，请稍候…")
+        if auto_page or copy_links:
             # The Weixin Qt viewport must be unobstructed for wheel navigation.
             activate_weixin()
             self.iconify()
             self.update_idletasks()
         def worker():
             try:
-                if ui_mode:
-                    rows, full = capture_favorites(
-                        lambda count: self.results.put(("progress", count)),
-                        automatic=auto_page, links=copy_links, known_urls=known_urls)
-                else:
-                    rows = (extract_rows(json.loads(Path(export_file).read_text(encoding="utf-8-sig")))
-                            if export_file else read_wechat(executable))
-                    full = True
-                link_total = sum(row.get("type") == "链接" for row in rows) if ui_mode else 0
-                link_count = sum(bool(row.get("url")) for row in rows) if ui_mode else 0
-                self.results.put((True, (rows, full, ui_mode and not auto_page,
-                                         copy_links and ui_mode, link_count, link_total)))
+                rows, full = capture_favorites(
+                    lambda count: self.results.put(("progress", count)),
+                    automatic=auto_page, links=copy_links, known_urls=known_urls)
+                link_total = sum(row.get("type") == "链接" for row in rows)
+                link_count = sum(bool(row.get("url")) for row in rows)
+                self.results.put((True, (rows, full, not auto_page,
+                                         copy_links, link_count, link_total)))
             except Exception as exc:
                 self.results.put((False, str(exc)))
         def launch():
             threading.Thread(target=worker, daemon=True).start()
-        self.after(350 if ui_mode else 0, launch)
+        self.after(350, launch)
         self.after(200, self.poll)
-
-    def connection_settings(self):
-        window = tk.Toplevel(self)
-        window.title("收藏连接设置")
-        window.transient(self)
-        window.configure(bg=PAPER)
-        window.grab_set()
-        panel = ttk.Frame(window, padding=24)
-        panel.pack(fill="both", expand=True)
-        title = "选择收藏同步来源"
-        ttk.Label(panel, text=title, font=("Microsoft YaHei UI", 15, "bold")).pack(anchor="w")
-        ttk.Label(panel, text="默认直接读取微信收藏页面。也可选用本地读取组件或收藏导出的 JSON 文件。",
-                  wraplength=440, foreground=MUTED).pack(anchor="w", pady=(8, 16))
-        source = tk.StringVar(value="export" if self.connection.get("export") else
-                              "cli" if self.connection.get("cli") else "ui")
-        cli = tk.StringVar(value=self.connection.get("cli") or find_wechat_cli() or "")
-        export = tk.StringVar(value=self.connection.get("export", ""))
-        ttk.Radiobutton(panel, text="直接读取微信收藏页面（推荐）", variable=source,
-                        value="ui").pack(anchor="w", pady=(4, 10))
-        for key, label, variable, types in (
-            ("cli", "Windows 组件（wechat-cli.exe）", cli, [("可执行文件", "*.exe")]),
-            ("export", "收藏导出文件（更新文件后可重新同步）", export, [("JSON 文件", "*.json")]),
-        ):
-            ttk.Radiobutton(panel, text=label, variable=source, value=key).pack(anchor="w", pady=(6, 4))
-            row = ttk.Frame(panel)
-            row.pack(fill="x", pady=(0, 10))
-            ttk.Entry(row, textvariable=variable, width=44).pack(side="left", fill="x", expand=True)
-            def choose(v=variable, filetypes=types, mode=key):
-                path = filedialog.askopenfilename(parent=window, filetypes=filetypes)
-                if path:
-                    v.set(path)
-                    source.set(mode)
-            ttk.Button(row, text="浏览", command=choose).pack(side="right", padx=(8, 0))
-        ttk.Button(panel, text="打开 Moect 收藏导出工具的发布页",
-                   command=lambda: webbrowser.open("https://github.com/mofan6/Moect/releases")).pack(anchor="w", pady=2)
-        ttk.Button(panel, text="查看 wechat-cli 发布页",
-                   command=lambda: webbrowser.open("https://github.com/r266-tech/wechat-cli-releases/releases")).pack(anchor="w", pady=2)
-        def save():
-            mode = source.get()
-            if mode == "ui":
-                self.connection = {}
-            else:
-                path = (cli if mode == "cli" else export).get().strip()
-                if not path or not Path(path).is_file():
-                    messagebox.showerror("连接设置", "请选择有效的本地文件。", parent=window)
-                    return
-                self.connection = {mode: path}
-            self.settings_file.write_text(json.dumps(self.connection, ensure_ascii=False), encoding="utf-8")
-            window.destroy()
-            self.sync()
-        ttk.Button(panel, text="保存并同步", style="Accent.TButton", command=save).pack(anchor="e", pady=(16, 0))
 
     def poll(self):
         try:
@@ -537,7 +458,7 @@ class App(tk.Tk):
                     messagebox.showwarning("未获取到链接",
                         "本次已读取收藏内容，但未能获取任何文章的原始地址。请确认微信收藏页面保持打开，且同步过程中没有切换窗口。")
         except Exception as exc:
-            self.status.set("同步失败，请检查微信登录状态及同步组件。")
+            self.status.set("同步失败，请检查微信登录状态和收藏页面。")
             messagebox.showerror("同步失败", str(exc))
 
 
