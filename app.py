@@ -1,8 +1,11 @@
 import datetime as dt
 import ctypes
 import json
+import importlib.util
 from pathlib import Path
 import queue
+import subprocess
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -178,8 +181,10 @@ class App(tk.Tk):
         ttk.Entry(link_row, textvariable=self.article_url, state="readonly").pack(side="left", fill="x", expand=True)
         self.copy_link = ttk.Button(link_row, text="复制", command=self.copy_article_link, state="disabled")
         self.copy_link.pack(side="left", padx=(6, 0))
-        self.link = ttk.Button(link_row, text="打开", command=self.open_link, state="disabled")
+        self.link = ttk.Button(link_row, text="内置打开", command=self.open_link, state="disabled")
         self.link.pack(side="left", padx=(6, 0))
+        self.external_link = ttk.Button(link_row, text="浏览器", command=self.open_external_link, state="disabled")
+        self.external_link.pack(side="left", padx=(6, 0))
         self.body = tk.Text(right, height=3, wrap="word", bg="white", fg=INK, relief="flat",
                             padx=12, pady=8, font=("Microsoft YaHei UI", 11), state="disabled")
         self.body.pack(fill="both", expand=True, pady=6)
@@ -278,6 +283,7 @@ class App(tk.Tk):
         self.article_url.set(url)
         link_state = "normal" if url.lower().startswith(("https://", "http://")) else "disabled"
         self.link.config(state=link_state)
+        self.external_link.config(state=link_state)
         self.copy_link.config(state=link_state)
 
     def select_all(self, _=None):
@@ -317,6 +323,41 @@ class App(tk.Tk):
             self.status.set("已保存标签与备注")
 
     def open_link(self):
+        row = self.records.get(self.current)
+        if row and row["url"].lower().startswith(("http://", "https://")):
+            try:
+                available = importlib.util.find_spec("PySide6.QtWebEngineWidgets") is not None
+            except (ImportError, ModuleNotFoundError):
+                available = False
+            if not available:
+                messagebox.showerror("内置阅读器不可用",
+                                     "缺少 PySide6 WebEngine。可安装 PySide6 后使用内置阅读器，"
+                                     "或点击「浏览器」打开原文。", parent=self)
+                return
+            try:
+                process = subprocess.Popen(
+                    [sys.executable, str(ROOT / "article_reader.py")],
+                    stdin=subprocess.PIPE, text=True, encoding="utf-8",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    cwd=ROOT)
+                with process.stdin:
+                    process.stdin.write(row["url"] + "\n")
+                self.status.set("正在打开内置文章阅读器…")
+                self.after(1800, lambda: self.reader_started(process))
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("打开文章失败", str(exc), parent=self)
+
+    def reader_started(self, process):
+        exit_code = process.poll()
+        if exit_code is None or exit_code == 0:
+            self.status.set("已打开内置文章阅读器")
+        else:
+            self.status.set("内置文章阅读器启动失败")
+            messagebox.showerror("打开文章失败",
+                                 "内置文章阅读器无法启动，请使用「浏览器」打开原文。",
+                                 parent=self)
+
+    def open_external_link(self):
         row = self.records.get(self.current)
         if row and row["url"].lower().startswith(("http://", "https://")):
             webbrowser.open(row["url"])
