@@ -304,6 +304,21 @@ def advance_wheel_page(visible_names, wheel, previous, step, limit):
     return current, next_step, limit, "ok"
 
 
+def row_click_points(rect, view):
+    """Return interior points on the currently visible part of a row."""
+    left, top = max(rect.left, view.left), max(rect.top, view.top)
+    right, bottom = min(rect.right, view.right), min(rect.bottom, view.bottom)
+    if right - left < 12 or bottom - top < max(12, min(36, (rect.bottom - rect.top) // 3)):
+        return []
+    width, height = right - left, bottom - top
+    return [
+        (left + width // 3, top + height // 2),
+        (left + width // 3, top + height // 4),
+        (left + width // 2, top + height // 2),
+        (left + width * 2 // 3, top + height // 2),
+    ]
+
+
 class ArticleLinks:
     """Copy real URLs through Weixin's Copy URL menu, keeping the clipboard."""
 
@@ -349,11 +364,38 @@ class ArticleLinks:
         self.menu_cache.AddProperty(uia.UIA_BoundingRectanglePropertyId)
         self.menu_cache.AddProperty(uia.UIA_NamePropertyId)
 
+    def _find_row(self, name):
+        condition = self.automation.CreateAndCondition(
+            self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, name),
+            self.automation.CreatePropertyCondition(
+                self.uia.UIA_ControlTypePropertyId, self.uia.UIA_ListItemControlTypeId))
+        return self.favorites.FindFirst(self.uia.TreeScope_Children, condition)
+
+    def _hit_row(self, point, expected):
+        """Reject coordinates that resolve to another row or another control."""
+        try:
+            element = self.automation.ElementFromPoint(self.uia.tagPOINT(*point))
+            walker = self.automation.ControlViewWalker
+            for _ in range(12):
+                if not element or element.CurrentProcessId != self.pid:
+                    return False
+                if self.automation.CompareElements(element, expected):
+                    return True
+                if element.CurrentControlType == self.uia.UIA_ListItemControlTypeId:
+                    return element.CurrentName == expected.CurrentName
+                if self.automation.CompareElements(element, self.favorites):
+                    # Some Qt builds identify only the list, not its child row.
+                    return None
+                element = walker.GetParentElement(element)
+        except Exception:
+            return None
+        return False
+
     def _foreground(self):
         handle = self.gui.GetForegroundWindow()
         return handle and self.process.GetWindowThreadProcessId(handle)[1] == self.pid
 
-    def _click(self, point, right=False):
+    def _click(self, point, right=False, expected=None):
         handle = self.gui.WindowFromPoint(point)
         if not self._foreground() or not handle:
             LOG.warning("Copy URL click unavailable: foreground or window missing")
@@ -363,34 +405,93 @@ class ArticleLinks:
             return False
         self.api.SetCursorPos(point)
         time.sleep(0.06)
+        if expected is not None and self._hit_row(point, expected) is False:
+            return False
         self.api.mouse_event(self.con.MOUSEEVENTF_RIGHTDOWN if right else self.con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         self.api.mouse_event(self.con.MOUSEEVENTF_RIGHTUP if right else self.con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         return True
 
-    def copy(self, item):
+    def copy(self, name):
         if not self._foreground():
             LOG.warning("Copy URL unavailable: Weixin is not foreground")
+            return None
+        attempted = False
+        for index in range(4):
+            if not self._foreground():
+                break
+            # Copying a previous URL or a scroll may invalidate all old row
+            # proxies. Resolve the article by its accessible name each time.
+            try:
+                item = self._find_row(name)
+                if not item:
+                    LOG.debug("Article row unavailable after refreshing the list")
+                    break
+                points = row_click_points(item.CurrentBoundingRectangle,
+                                          self.favorites.CurrentBoundingRectangle)
+                if not points:
+                    LOG.debug("Article row clipped outside the visible area")
+                    break
+                point = points[index]
+                hit = self._hit_row(point, item)
+                LOG.debug("Article click candidate %s, hit result %s", point, hit)
+                if hit is False:
+                    continue
+                attempted = True
+                url = self._copy_at(point, item)
+                if url:
+                    return url
+            except Exception as exc:
+                LOG.debug("Retrying article position: %s", type(exc).__name__)
+        if not attempted:
+            LOG.debug("Article link deferred until its row is visible")
+            return None
+        try:
+            url = self._copy_with_keyboard(name)
+            if url:
+                return url
+        except Exception as exc:
+            LOG.debug("Article keyboard context menu unavailable: %s", type(exc).__name__)
+        LOG.warning("Copy URL not found for the verified article row")
+        return ""
+
+    def _copy_at(self, point, item):
+        before = self.clipboard.GetClipboardSequenceNumber()
+        if not self._click(point, right=True, expected=item):
             return ""
-        rect, view = item.CurrentBoundingRectangle, self.favorites.CurrentBoundingRectangle
-        left, top = max(rect.left, view.left), max(rect.top, view.top)
-        right, bottom = min(rect.right, view.right), min(rect.bottom, view.bottom)
-        if right <= left or bottom <= top:
-            LOG.warning("Copy URL unavailable: row is not visible")
+        return self._copy_open_menu(before)
+
+    def _copy_with_keyboard(self, name):
+        """Try the context-menu key on the exact focused article as a fallback."""
+        if not self._foreground():
+            return ""
+        item = self._find_row(name)
+        if not item:
+            return ""
+        item.SetFocus()
+        focused = self.automation.GetFocusedElement()
+        if not focused or not self.automation.CompareElements(focused, item):
             return ""
         before = self.clipboard.GetClipboardSequenceNumber()
-        if not self._click(((left + right) // 2, (top + bottom) // 2), right=True):
-            return ""
+        self.api.keybd_event(self.con.VK_SHIFT, 0, 0, 0)
+        try:
+            self.api.keybd_event(self.con.VK_F10, 0, 0, 0)
+            self.api.keybd_event(self.con.VK_F10, 0, self.con.KEYEVENTF_KEYUP, 0)
+        finally:
+            self.api.keybd_event(self.con.VK_SHIFT, 0, self.con.KEYEVENTF_KEYUP, 0)
+        return self._copy_open_menu(before)
+
+    def _copy_open_menu(self, before):
         copied = False
         try:
             menu = None
-            for _ in range(8):
-                time.sleep(0.07)
+            for _ in range(3):
+                time.sleep(0.12)
                 menu = self.root.FindFirstBuildCache(
                     self.uia.TreeScope_Subtree, self.condition, self.menu_cache)
                 if menu:
                     break
             if not menu:
-                LOG.warning("Copy URL menu was not found")
+                LOG.debug("Copy URL menu not found at this position; trying another")
                 return ""
             # A live Invoke or bounding-box request invalidates this temporary
             # Qt menu on Weixin 4.2. Read the cached location in the same UIA
@@ -415,6 +516,7 @@ class ArticleLinks:
                     finally:
                         self.clipboard.CloseClipboard()
                     if re.fullmatch(r"https?://[^\s]+", text, re.IGNORECASE):
+                        self.last_sequence = self.clipboard.GetClipboardSequenceNumber()
                         LOG.info("Copied an article URL")
                         copied = True
                         return text
@@ -435,9 +537,16 @@ class ArticleLinks:
 
     def close(self):
         try:
-            if (self.last_sequence is not None and self.original
-                    and self.clipboard.GetClipboardSequenceNumber() == self.last_sequence):
-                self.ole.OleSetClipboard(self.original)
+            if self.last_sequence is not None and self.original:
+                for _ in range(3):
+                    if self.clipboard.GetClipboardSequenceNumber() != self.last_sequence:
+                        break
+                    try:
+                        self.ole.OleSetClipboard(self.original)
+                        break
+                    except OSError as exc:
+                        LOG.warning("Clipboard restoration was interrupted: %s", type(exc).__name__)
+                        time.sleep(0.1)
         finally:
             if self.original:
                 vtable = ctypes.cast(self.original, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
@@ -457,7 +566,18 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
     comtypes.CoInitialize()
     restore_cursor = None
     article_links = None
+    previous_dpi_context = None
+    set_dpi_context = None
     try:
+        # UIA returns physical coordinates. Keep the worker's Win32 mouse
+        # hit-testing in that same coordinate space across scaled monitors.
+        try:
+            set_dpi_context = ctypes.windll.user32.SetThreadDpiAwarenessContext
+            set_dpi_context.argtypes = [ctypes.c_void_p]
+            set_dpi_context.restype = ctypes.c_void_p
+            previous_dpi_context = set_dpi_context(ctypes.c_void_p(-4))
+        except (AttributeError, OSError):
+            pass
         # Generate COM wrappers in memory so Python's install directory need not be writable.
         comtypes.client.gen_dir = None
         GetModule("UIAutomationCore.dll")
@@ -509,23 +629,25 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             except (ImportError, OSError, comtypes.COMError) as exc:
                 LOG.warning("Clipboard setup failed: %s", type(exc).__name__)
 
+        failed_links = {}
+
         def collect(names, rows):
-            items = None
-            for index, name in enumerate(names):
+            for name in names:
                 row = parse_item(name, account=account)
-                if not row or row["id"] in rows:
+                if not row:
+                    continue
+                existing = rows.get(row["id"])
+                if existing and (existing.get("url") or row["type"] != "链接"):
                     continue
                 if row["type"] == "链接":
                     url = known_urls.get((account, row["id"]), "")
-                    if not url and article_links:
+                    if not url and article_links and failed_links.get(row["id"], 0) < 2:
                         try:
-                            if items is None:
-                                items = favorites.FindAll(uia.TreeScope_Children, item_condition)
-                            item = items.GetElement(index)
-                            if item.CurrentName == name:
-                                url = article_links.copy(item)
+                            url = article_links.copy(name)
                         except Exception as exc:
                             LOG.warning("Article extraction failed: %s", type(exc).__name__)
+                        if url == "":
+                            failed_links[row["id"]] = failed_links.get(row["id"], 0) + 1
                     if url:
                         row["url"] = url
                 rows[row["id"]] = row
@@ -637,8 +759,17 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
     finally:
         try:
             if article_links:
-                article_links.close()
+                try:
+                    article_links.close()
+                except Exception as exc:
+                    LOG.warning("Clipboard cleanup failed: %s; retaining captured favorites",
+                                type(exc).__name__)
         finally:
             if restore_cursor:
-                restore_cursor()
+                try:
+                    restore_cursor()
+                except Exception as exc:
+                    LOG.warning("Cursor restoration failed: %s", type(exc).__name__)
+            if previous_dpi_context and set_dpi_context:
+                set_dpi_context(previous_dpi_context)
             comtypes.CoUninitialize()
