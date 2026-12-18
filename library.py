@@ -84,15 +84,22 @@ class Library:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("""CREATE TABLE IF NOT EXISTS favorites (
-            id TEXT PRIMARY KEY, title TEXT, body TEXT, url TEXT, saved TEXT,
-            kind TEXT, raw TEXT, tags TEXT DEFAULT '', note TEXT DEFAULT '',
-            archived INTEGER DEFAULT 0)""")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS favorites (
+                id TEXT PRIMARY KEY, title TEXT, body TEXT, url TEXT, saved TEXT,
+                kind TEXT, raw TEXT, tags TEXT DEFAULT '', note TEXT DEFAULT '',
+                archived INTEGER DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)""")
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(favorites)")}
+            if "deleted" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+            self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
 
     def ingest(self, rows):
         records = {record[0]: record for record in map(normalize, rows)}
         added = updated = 0
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             for record in records.values():
                 existing = self.db.execute(
                     "SELECT raw FROM favorites WHERE id=?", (record[0],)).fetchone()
@@ -116,8 +123,12 @@ class Library:
                 urls[(source.get("account", ""), source_id)] = row["url"]
         return urls
 
-    def query(self, keyword="", kind="", start="", end="", ascending=False, archived=False):
-        conditions, args = ["archived=?"], [int(archived)]
+    def query(self, keyword="", kind="", start="", end="", ascending=False, archived=False,
+              deleted=False):
+        conditions, args = ["deleted=?"], [int(deleted)]
+        if not deleted:
+            conditions.append("archived=?")
+            args.append(int(archived))
         if keyword:
             conditions.append("(instr(lower(title || ' ' || body || ' ' || tags || ' ' || note || ' ' || url), lower(?)) > 0)")
             args.append(keyword)
@@ -145,6 +156,18 @@ class Library:
         with self.db:
             self.db.executemany("UPDATE favorites SET archived=? WHERE id=?",
                                 [(int(archived), key) for key in keys])
+
+    def set_deleted(self, keys, deleted):
+        with self.db:
+            self.db.executemany("UPDATE favorites SET deleted=? WHERE id=?",
+                                [(int(deleted), key) for key in keys])
+
+    def trash_count(self):
+        return self.db.execute("SELECT count(*) FROM favorites WHERE deleted=1").fetchone()[0]
+
+    def empty_trash(self):
+        with self.db:
+            return self.db.execute("DELETE FROM favorites WHERE deleted=1").rowcount
 
 
 def find_wechat_cli():

@@ -55,6 +55,7 @@ class App(tk.Tk):
         self.scope = tk.StringVar(value="全部收藏")
         self.auto_page = tk.BooleanVar(value=True)
         self.copy_links = tk.BooleanVar(value=True)
+        self.click_multi = tk.BooleanVar(value=False)
         self.tags = tk.StringVar()
         self.article_url = tk.StringVar()
         self.status = tk.StringVar(value="本地收藏库已就绪")
@@ -119,7 +120,7 @@ class App(tk.Tk):
         work.pack(fill="both", expand=True)
         bar = ttk.Frame(work)
         bar.pack(fill="x", pady=(0, 8))
-        ttk.Combobox(bar, values=["全部收藏", "已归档"], state="readonly",
+        ttk.Combobox(bar, values=["全部收藏", "已归档", "回收站"], state="readonly",
                      textvariable=self.scope, width=12).pack(side="left")
         self.scope.trace_add("write", lambda *_: self.refresh())
         self.count = ttk.Label(bar, text="", foreground=MUTED)
@@ -128,6 +129,9 @@ class App(tk.Tk):
         ttk.Checkbutton(bar, text="获取文章链接", variable=self.copy_links).pack(side="left", padx=8)
         self.archive_button = ttk.Button(bar, text="归档所选", command=self.archive)
         self.archive_button.pack(side="right")
+        self.delete_button = ttk.Button(bar, text="删除所选", command=self.delete_selected)
+        self.delete_button.pack(side="right", padx=(0, 8))
+        self.empty_trash_button = ttk.Button(bar, text="清空回收站", command=self.empty_trash)
 
         panels = ttk.Panedwindow(work, orient="horizontal")
         panels.pack(fill="both", expand=True)
@@ -137,6 +141,14 @@ class App(tk.Tk):
         panels.add(right, weight=2)
         panels.bind("<Map>", lambda _: self.after_idle(
             lambda: panels.sashpos(0, int(panels.winfo_width() * .57))), add="+")
+        selection_bar = ttk.Frame(left)
+        selection_bar.pack(fill="x", pady=(0, 6))
+        self.select_all_button = ttk.Button(selection_bar, text="全选", command=self.toggle_select_all)
+        self.select_all_button.pack(side="left")
+        ttk.Checkbutton(selection_bar, text="单击多选", variable=self.click_multi).pack(
+            side="left", padx=8)
+        self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED)
+        self.selection_count.pack(side="left", padx=8)
         self.table = ttk.Treeview(left, columns=("date", "title", "kind", "tags"), show="headings",
                                   selectmode="extended")
         for key, title, width in [("date", "收藏时间", 145), ("title", "内容", 245),
@@ -150,6 +162,11 @@ class App(tk.Tk):
         scroll.pack(side="right", fill="y")
         self.table.pack(fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.select)
+        self.table.bind("<Delete>", self.delete_selected)
+        self.table.bind("<Control-a>", self.select_all)
+        self.table.bind("<Control-A>", self.select_all)
+        self.table.bind("<Escape>", self.clear_selection)
+        self.table.bind("<Button-1>", self.click_selection)
         self.detail_title = ttk.Label(right, text="选择一条收藏", font=("Microsoft YaHei UI", 13, "bold"),
                                       wraplength=430)
         self.detail_title.pack(anchor="w", pady=(4, 7))
@@ -189,21 +206,34 @@ class App(tk.Tk):
             return
         self.kind_picker["values"] = ["全部类型"] + self.library.kinds()
         archived = self.scope.get() == "已归档"
+        deleted = self.scope.get() == "回收站"
         rows = self.library.query(self.search.get(), "" if self.kind.get() == "全部类型" else self.kind.get(),
-                                  start, end, self.sort.get() == "从旧到新", archived)
+                                  start, end, self.sort.get() == "从旧到新", archived, deleted)
         self.records = {row["id"]: row for row in rows}
-        old = self.current
+        old_selection = self.table.selection()
+        old_focus = self.table.focus()
         self.table.delete(*self.table.get_children())
         for row in rows:
             self.table.insert("", "end", iid=row["id"], values=(display_date(row), row["title"],
                                                                 row["kind"], row["tags"]))
         self.count.config(text=f"{len(rows)} 条收藏")
         self.archive_button.config(text="恢复所选" if archived else "归档所选")
-        if old in self.records:
-            self.table.selection_set(old)
-            self.table.see(old)
+        self.delete_button.config(text="恢复删除" if deleted else "删除所选")
+        if deleted:
+            total = self.library.trash_count()
+            self.count.config(text=f"{len(rows)} / {total} 条收藏")
+            self.archive_button.pack_forget()
+            self.empty_trash_button.pack(side="right", padx=(0, 8))
+            self.empty_trash_button.config(state="normal" if total else "disabled")
         else:
-            self.current = None
+            self.empty_trash_button.pack_forget()
+            self.archive_button.pack(side="right")
+        selected = [key for key in old_selection if key in self.records]
+        if selected:
+            self.table.selection_set(selected)
+            focused = old_focus if old_focus in selected else selected[0]
+            self.table.focus(focused)
+            self.table.see(focused)
         self.select()
 
     def clear(self):
@@ -215,7 +245,16 @@ class App(tk.Tk):
 
     def select(self, _=None):
         selected = self.table.selection()
-        self.current = selected[0] if selected else None
+        row_count = len(self.table.get_children())
+        self.selection_count.config(text=f"已选 {len(selected)} 条")
+        self.select_all_button.config(
+            text="取消全选" if row_count and len(selected) == row_count else "全选",
+            state="normal" if row_count else "disabled")
+        deleted = self.scope.get() == "回收站"
+        self.archive_button.config(state="normal" if selected and not deleted else "disabled")
+        self.delete_button.config(state="normal" if selected else "disabled")
+        focused = self.table.focus()
+        self.current = focused if focused in selected else selected[0] if selected else None
         row = self.records.get(self.current)
         title = row["title"] if row else "选择一条收藏"
         self.detail_title.config(text=title[:48] + "…" if len(title) > 48 else title)
@@ -225,7 +264,10 @@ class App(tk.Tk):
         if row:
             self.body.insert("1.0", row["body"] or row["url"] or "此收藏暂无可预览正文。")
         elif not self.records:
-            self.body.insert("1.0", "没有匹配的收藏。首次使用请同步微信收藏或导入 JSON。")
+            if deleted:
+                self.body.insert("1.0", "回收站中没有匹配的收藏。")
+            else:
+                self.body.insert("1.0", "没有匹配的收藏。首次使用请同步微信收藏或导入 JSON。")
         self.body.config(state="disabled")
         self.tags.set(row["tags"] if row else "")
         self.note.delete("1.0", "end")
@@ -237,6 +279,36 @@ class App(tk.Tk):
         link_state = "normal" if url.lower().startswith(("https://", "http://")) else "disabled"
         self.link.config(state=link_state)
         self.copy_link.config(state=link_state)
+
+    def select_all(self, _=None):
+        self.table.selection_set(self.table.get_children())
+        self.select()
+        return "break"
+
+    def clear_selection(self, _=None):
+        self.table.selection_remove(self.table.selection())
+        self.select()
+        return "break"
+
+    def toggle_select_all(self):
+        if len(self.table.selection()) == len(self.table.get_children()):
+            self.clear_selection()
+        else:
+            self.select_all()
+
+    def click_selection(self, event):
+        # Preserve the native Ctrl/Shift range-selection behavior.
+        if not self.click_multi.get() or event.state & 0x0005:
+            return
+        if self.table.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        key = self.table.identify_row(event.y)
+        if key:
+            self.table.focus_set()
+            self.table.focus(key)
+            self.table.selection_toggle(key)
+            self.select()
+            return "break"
 
     def save(self):
         if self.current:
@@ -258,10 +330,41 @@ class App(tk.Tk):
 
     def archive(self):
         keys = self.table.selection()
-        if keys:
+        if keys and self.scope.get() != "回收站":
             self.library.archive(keys, self.scope.get() != "已归档")
             self.refresh()
             self.status.set(f"已更新 {len(keys)} 条本地收藏的归档状态")
+
+    def delete_selected(self, _=None):
+        keys = self.table.selection()
+        if not keys:
+            return
+        restoring = self.scope.get() == "回收站"
+        if not restoring and not messagebox.askyesno(
+                "删除收藏", f"将选中的 {len(keys)} 条本地收藏移入回收站？",
+                parent=self):
+            return "break"
+        self.library.set_deleted(keys, not restoring)
+        self.refresh()
+        self.status.set(f"已恢复 {len(keys)} 条收藏" if restoring
+                        else f"已将 {len(keys)} 条收藏移入回收站")
+        return "break"
+
+    def empty_trash(self):
+        if self.scope.get() != "回收站":
+            return
+        total = self.library.trash_count()
+        if not total:
+            return
+        if not messagebox.askyesno(
+                "清空回收站",
+                f"永久删除回收站中的全部 {total} 条收藏？此操作无法恢复，"
+                "当前搜索和筛选不会限制删除范围。微信中仍存在的收藏可在下次同步时重新导入。",
+                parent=self):
+            return
+        removed = self.library.empty_trash()
+        self.refresh()
+        self.status.set(f"已清空回收站，永久删除 {removed} 条本地收藏")
 
     def ingest(self, rows):
         added, updated, total = self.library.ingest(rows)
