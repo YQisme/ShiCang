@@ -9,9 +9,11 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
+from urllib.parse import urlsplit
+import uuid
 import webbrowser
 
-from library import Library
+from library import Library, normalize
 from wechat_ui import activate_weixin, capture_favorites
 
 
@@ -23,7 +25,7 @@ def display_date(row):
     if not row["saved"]:
         return "未知日期"
     source_id = json.loads(row["raw"]).get("id", "")
-    if isinstance(source_id, str) and source_id.startswith("wechat-ui:"):
+    if isinstance(source_id, str) and source_id.startswith(("wechat-ui:", "manual:")):
         return row["saved"][:10]
     return row["saved"]
 
@@ -80,6 +82,7 @@ class App(tk.Tk):
                  font=("Microsoft YaHei UI", 11)).pack(side="left", padx=18)
         self.sync_button = ttk.Button(header, text="同步微信收藏", style="Accent.TButton", command=self.sync)
         self.sync_button.pack(side="right")
+        ttk.Button(header, text="手动添加", command=self.manual_add_dialog).pack(side="right", padx=(0, 10))
 
         filters = ttk.Frame(self, padding=(24, 20, 24, 12))
         filters.pack(fill="x")
@@ -261,7 +264,7 @@ class App(tk.Tk):
             if deleted:
                 self.body.insert("1.0", "回收站中没有匹配的收藏。")
             else:
-                self.body.insert("1.0", "没有匹配的收藏。首次使用请同步微信收藏。")
+                self.body.insert("1.0", "没有匹配的收藏。可以同步微信收藏或手动添加。")
         self.body.config(state="disabled")
         self.tags.set(row["tags"] if row else "")
         self.note.delete("1.0", "end")
@@ -401,6 +404,79 @@ class App(tk.Tk):
         self.refresh()
         self.status.set(f"同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条。")
         return added, updated, total
+
+    def manual_add_dialog(self):
+        window = tk.Toplevel(self)
+        window.title("手动添加收藏")
+        window.transient(self)
+        window.grab_set()
+        window.resizable(True, False)
+        panel = ttk.Frame(window, padding=24)
+        panel.pack(fill="both", expand=True)
+        panel.columnconfigure(1, weight=1)
+        title = tk.StringVar()
+        url = tk.StringVar()
+        kind = tk.StringVar(value="链接")
+        saved = tk.StringVar(value=dt.date.today().isoformat())
+        for index, (label, variable) in enumerate((
+                ("标题", title), ("原文链接", url), ("收藏类型", kind), ("收藏日期", saved))):
+            ttk.Label(panel, text=label).grid(row=index, column=0, sticky="w", pady=6)
+            if variable is kind:
+                field = ttk.Combobox(panel, textvariable=variable, state="readonly",
+                                     values=["链接", "文字", "笔记", "其他"])
+            else:
+                field = ttk.Entry(panel, textvariable=variable, width=44)
+            field.grid(row=index, column=1, sticky="ew", padx=(12, 0), pady=6)
+            if variable is title:
+                field.focus_set()
+        ttk.Label(panel, text="收藏内容").grid(row=4, column=0, sticky="nw", pady=6)
+        body = tk.Text(panel, height=6, width=44, wrap="word", font=("Microsoft YaHei UI", 10))
+        body.grid(row=4, column=1, sticky="ew", padx=(12, 0), pady=6)
+        ttk.Label(panel, text="至少填写标题、链接或收藏内容中的一项。", foreground=MUTED).grid(
+            row=5, column=1, sticky="w", pady=4)
+        actions = ttk.Frame(panel)
+        actions.grid(row=6, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(actions, text="取消", command=window.destroy).pack(side="left", padx=8)
+
+        def save():
+            try:
+                self.add_manual_favorite(title.get(), url.get(), kind.get(), saved.get(),
+                                         body.get("1.0", "end-1c"))
+            except ValueError as exc:
+                messagebox.showerror("添加收藏失败", str(exc), parent=window)
+                return
+            window.destroy()
+        ttk.Button(actions, text="添加收藏", style="Accent.TButton", command=save).pack(side="left")
+
+    def add_manual_favorite(self, title, url, kind, saved, body):
+        title, url, body, saved = (value.strip() for value in (title, url, body, saved))
+        if not (title or url or body):
+            raise ValueError("请填写标题、链接或收藏内容。")
+        if url:
+            parsed = urlsplit(url)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                raise ValueError("请输入有效的 HTTP 或 HTTPS 链接。")
+        try:
+            valid_date = dt.date.fromisoformat(saved).isoformat() == saved
+        except ValueError:
+            valid_date = False
+        if not valid_date:
+            raise ValueError("日期格式应为 YYYY-MM-DD。")
+        row = {"id": f"manual:{uuid.uuid4()}", "title": title, "url": url,
+               "type": kind, "date": saved, "text": body}
+        key = normalize(row)[0]
+        self.library.ingest([row])
+        self.scope.set("全部收藏")
+        self.refresh()
+        if key not in self.records:
+            self.clear()
+        if key in self.records:
+            self.table.selection_set(key)
+            self.table.focus(key)
+            self.table.see(key)
+            self.select()
+        self.status.set("已手动添加 1 条收藏")
+        return key
 
     def sync(self):
         auto_page = self.auto_page.get()
