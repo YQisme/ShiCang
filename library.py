@@ -158,4 +158,10 @@ class Library:
         with self.db:
             return self.db.execute("DELETE FROM favorites WHERE deleted=1").rowcount
 
+    def purge_trash(self, keys):
+        with self.db:
+            return self.db.executemany(
+                "DELETE FROM favorites WHERE deleted=1 AND id=?",
+                [(key,) for key in keys]).rowcount
+
 

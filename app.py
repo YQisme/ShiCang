@@ -145,6 +145,7 @@ class App(tk.Tk):
             side="left", padx=8)
         self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED)
         self.selection_count.pack(side="left", padx=8)
+        self.purge_button = ttk.Button(selection_bar, text="永久删除所选", command=self.purge_selected)
         self.table = ttk.Treeview(left, columns=("date", "title", "kind", "tags"), show="headings",
                                   selectmode="extended")
         for key, title, width in [("date", "收藏时间", 145), ("title", "内容", 245),
@@ -226,10 +227,12 @@ class App(tk.Tk):
             self.archive_button.pack_forget()
             self.empty_trash_button.pack(side="right", padx=(0, 8))
             self.sync_delete_button.pack(side="right", padx=(0, 8))
+            self.purge_button.pack(side="right", padx=(8, 0))
             self.empty_trash_button.config(state="normal" if total else "disabled")
         else:
             self.empty_trash_button.pack_forget()
             self.sync_delete_button.pack_forget()
+            self.purge_button.pack_forget()
             self.archive_button.pack(side="right")
         selected = [key for key in old_selection if key in self.records]
         if selected:
@@ -256,6 +259,7 @@ class App(tk.Tk):
         deleted = self.scope.get() == "回收站"
         self.archive_button.config(state="normal" if selected and not deleted else "disabled")
         self.delete_button.config(state="normal" if selected else "disabled")
+        self.purge_button.config(state="normal" if deleted and selected else "disabled")
         self.sync_delete_button.config(state="normal" if deleted and self.deletion_targets() else "disabled")
         focused = self.table.focus()
         self.current = focused if focused in selected else selected[0] if selected else None
@@ -405,6 +409,22 @@ class App(tk.Tk):
         removed = self.library.empty_trash()
         self.refresh()
         self.status.set(f"已清空回收站，永久删除 {removed} 条本地收藏")
+
+    def purge_selected(self):
+        if self.scope.get() != "回收站":
+            return
+        keys = self.table.selection()
+        if not keys:
+            return
+        if not messagebox.askyesno(
+                "永久删除所选",
+                f"确定永久删除选中的 {len(keys)} 条本地收藏？"
+                "这些条目不能从回收站恢复；如果微信中仍存在，下次同步可以重新导入。",
+                parent=self):
+            return
+        removed = self.library.purge_trash(keys)
+        self.refresh()
+        self.status.set(f"已永久删除 {removed} 条本地收藏")
 
     def deletion_targets(self):
         targets = {}
