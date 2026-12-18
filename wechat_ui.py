@@ -238,6 +238,35 @@ def keyboard_reader(favorites, automation, uia, item_condition):
     return lambda: key(win32con.VK_HOME), lambda: key(win32con.VK_DOWN)
 
 
+def rewind_to_top(visible_names, wheel, home=None, max_steps=3000):
+    """Jump back to the newest favorites, with a fast wheel fallback."""
+    if home and home():
+        time.sleep(0.25)
+
+    fast_delta = 12000  # 100 wheel detents instead of ten
+    normal_delta = 1200
+    stable = 0
+    previous = visible_names()
+    for _ in range(max_steps):
+        # Verify a possible top boundary with ordinary wheel events in
+        # case this Qt version ignores unusually large wheel deltas.
+        amount = fast_delta if stable == 0 else normal_delta
+        if not wheel(amount):
+            return False
+        time.sleep(0.22 if stable == 0 else 0.35)
+        current = visible_names()
+        if current == previous:
+            stable += 1
+            if stable >= 3:
+                return True
+        else:
+            if stable and amount == normal_delta:
+                fast_delta = normal_delta
+            stable = 0
+            previous = current
+    return False
+
+
 class ArticleLinks:
     """Copy real URLs through Weixin's Copy URL menu, keeping the clipboard."""
 
@@ -464,27 +493,24 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
         full = False
         wheel = None
         if scroll and scroll.CurrentVerticallyScrollable:
-            scroll.SetScrollPercent(-1.0, 0.0)
-            time.sleep(0.4)
+            try:
+                scroll.SetScrollPercent(-1.0, 0.0)
+                time.sleep(0.25)
+            except (comtypes.COMError, ValueError):
+                scroll = None
         else:
             scroll = None
+        if not scroll:
             wheel_control = wheel_reader(favorites)
             if wheel_control:
                 wheel, restore_cursor = wheel_control
         top_reached = bool(scroll)
         if wheel:
-            # Move to the newest item first. A large upward scroll is safe
-            # because this phase only locates the start of the list.
-            stable = 0
-            for _ in range(max_pages):
-                before = visible_names()
-                if not wheel(1200):
-                    break
-                time.sleep(0.5)
-                stable = stable + 1 if visible_names() == before else 0
-                if stable >= 3:
-                    top_reached = True
-                    break
+            # The initial rewind can skip rows; the subsequent downward
+            # capture still advances with overlapping pages.
+            keys = keyboard_reader(favorites, automation, uia, item_condition)
+            home = keys[0] if keys else None
+            top_reached = rewind_to_top(visible_names, wheel, home, max_pages)
         rows = {}
         previous = None
         stable = 0
