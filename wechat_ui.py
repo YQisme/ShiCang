@@ -5,6 +5,7 @@ import hashlib
 import logging
 import re
 import time
+import unicodedata
 
 LOG = logging.getLogger("shicang.wechat")
 
@@ -319,6 +320,35 @@ def row_click_points(rect, view):
     ]
 
 
+def matches_delete_prompt(prompt, expected_text):
+    """Match Weixin's quoted confirmation title to the selected row."""
+    match = re.fullmatch(
+        r'\s*(?:Delete\s*|(?:确定|是否)?删除\s*)["“](.*?)["”]\s*[?？]\s*',
+        prompt, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return False
+
+    def compact(value):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value)).casefold()
+
+    excerpt = compact(match.group(1))
+    expected = compact(expected_text)
+    truncated = excerpt.endswith("...")
+    if truncated:
+        excerpt = excerpt[:-3].rstrip(".,，、")
+    if not excerpt:
+        return False
+    return expected == excerpt or (
+        len(excerpt) >= (8 if truncated else 4) and expected.startswith(excerpt))
+
+
+def is_delete_warning(text):
+    normalized = " ".join(text.casefold().split())
+    return ("cannot be recovered after deletion" in normalized
+            or "删除后无法恢复" in normalized
+            or "删除后不可恢复" in normalized)
+
+
 class ArticleLinks:
     """Copy real URLs through Weixin's Copy URL menu, keeping the clipboard."""
 
@@ -496,18 +526,84 @@ class ArticleLinks:
         if (box.right <= box.left or box.bottom <= box.top
                 or not self._click(((box.left + box.right) // 2, (box.top + box.bottom) // 2))):
             return False
-        # If Weixin asks for its own confirmation, let the user confirm
-        # the native dialog. Never press an unverified confirmation button.
+        expected = parse_item(name)
+        if not expected:
+            return False
+        confirmation_clicked = False
         for _ in range(60):
             time.sleep(0.5)
             if not self._foreground():
                 return False
+            if not confirmation_clicked:
+                try:
+                    result = self.confirm_delete_dialog(expected["text"])
+                except Exception as exc:
+                    LOG.debug("Waiting for Weixin confirmation controls: %s", type(exc).__name__)
+                    continue
+                if result is False:
+                    return False
+                confirmation_clicked = result is True
             if (self.gui.GetForegroundWindow() == original_window
                     and not self.favorites.CurrentIsOffscreen and name not in visible_names()):
                 time.sleep(0.25)
                 return (self.gui.GetForegroundWindow() == original_window
                         and not self.favorites.CurrentIsOffscreen and name not in visible_names())
         return False
+
+    def confirm_delete_dialog(self, expected_text):
+        """Confirm only the native dialog belonging to the selected item."""
+        if not self._foreground():
+            return False
+        process = self.automation.CreatePropertyCondition(self.uia.UIA_ProcessIdPropertyId, self.pid)
+        button = self.automation.CreatePropertyCondition(
+            self.uia.UIA_ControlTypePropertyId, self.uia.UIA_ButtonControlTypeId)
+
+        def named_button(english, chinese):
+            return self.automation.CreateAndCondition(
+                self.automation.CreateAndCondition(process, button),
+                self.automation.CreateOrCondition(
+                    self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, english),
+                    self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, chinese)))
+
+        cancel = self.root.FindAll(self.uia.TreeScope_Subtree, named_button("Cancel", "取消"))
+        delete_condition = named_button("Delete", "删除")
+        text_condition = self.automation.CreateAndCondition(
+            process, self.automation.CreatePropertyCondition(
+                self.uia.UIA_ControlTypePropertyId, self.uia.UIA_TextControlTypeId))
+        walker = self.automation.ControlViewWalker
+        candidates = []
+        for index in range(cancel.Length):
+            group = walker.GetParentElement(cancel.GetElement(index))
+            # The confirmed Weixin dialog has a button group nested inside
+            # a group containing the quoted title and irreversible warning.
+            for _ in range(5):
+                if not group or group.CurrentProcessId != self.pid:
+                    break
+                texts = group.FindAllBuildCache(
+                    self.uia.TreeScope_Subtree, text_condition, self.menu_cache)
+                names = [texts.GetElement(i).CachedName or "" for i in range(texts.Length)]
+                if any(is_delete_warning(text) for text in names):
+                    buttons = group.FindAllBuildCache(
+                        self.uia.TreeScope_Subtree, delete_condition, self.menu_cache)
+                    if buttons.Length != 1 or not any(
+                            matches_delete_prompt(text, expected_text) for text in names):
+                        LOG.warning("Weixin deletion confirmation did not match the selected article")
+                        return False
+                    rect = buttons.GetElement(0).CachedBoundingRectangle
+                    if rect.right <= rect.left or rect.bottom <= rect.top:
+                        return False
+                    candidates.append(((rect.left + rect.right) // 2,
+                                       (rect.top + rect.bottom) // 2))
+                    break
+                if group.CurrentControlType == self.uia.UIA_WindowControlTypeId:
+                    break
+                group = walker.GetParentElement(group)
+        if not candidates:
+            return None
+        unique = set(candidates)
+        if len(unique) != 1:
+            return False
+        return self._click(candidates[0])
 
     def _copy_at(self, point, item):
         before = self.clipboard.GetClipboardSequenceNumber()
