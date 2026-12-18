@@ -267,6 +267,43 @@ def rewind_to_top(visible_names, wheel, home=None, max_steps=3000):
     return False
 
 
+def wait_for_page(visible_names, previous):
+    """Observe a scroll until its accessible rows settle, without a fixed long wait."""
+    time.sleep(0.12)
+    current = visible_names()
+    for _ in range(5):
+        time.sleep(0.08)
+        updated = visible_names()
+        if any(current) and current != previous and updated == current:
+            return current
+        current = updated
+    return current
+
+
+def advance_wheel_page(visible_names, wheel, previous, step, limit):
+    """Advance with an overlapping viewport; reduce the step if it overshoots."""
+    if not wheel(-120 * step):
+        return previous, step, limit, "stopped"
+    current = wait_for_page(visible_names, previous)
+    if current == previous:
+        return current, 1, limit, "stalled"
+
+    old = set(filter(None, previous))
+    shared = old.intersection(filter(None, current))
+    if not shared:
+        if step > 1 and wheel(120 * step):
+            recovered = wait_for_page(visible_names, current)
+            if recovered == previous:
+                return recovered, 1, step - 1, "retry"
+        return current, 1, 1, "gap"
+
+    # Estimate the number of rows moved per detent, retaining at least
+    # two overlapping rows wherever the viewport is large enough.
+    moved_rows = max(1, len(old) - len(shared))
+    next_step = max(1, min(limit, (len(old) - 2) * step // moved_rows))
+    return current, next_step, limit, "ok"
+
+
 class ArticleLinks:
     """Copy real URLs through Weixin's Copy URL menu, keeping the clipboard."""
 
@@ -449,7 +486,19 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             scroll = pattern.QueryInterface(uia.IUIAutomationScrollPattern) if pattern else None
         except (comtypes.COMError, ValueError):
             scroll = None
+        name_cache = automation.CreateCacheRequest()
+        name_cache.AddProperty(uia.UIA_NamePropertyId)
+        cached_names = True
+
         def visible_names():
+            nonlocal cached_names
+            if cached_names:
+                try:
+                    items = favorites.FindAllBuildCache(
+                        uia.TreeScope_Children, item_condition, name_cache)
+                    return [(items.GetElement(index).CachedName or "") for index in range(items.Length)]
+                except (comtypes.COMError, ValueError):
+                    cached_names = False
             items = favorites.FindAll(uia.TreeScope_Children, item_condition)
             return [(items.GetElement(index).CurrentName or "") for index in range(items.Length)]
 
@@ -515,25 +564,32 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
         previous = None
         stable = 0
         moved = False
-        overlap = True
+        step = 1
+        step_limit = 3
+        names = visible_names()
         for _ in range(max_pages):
-            names = visible_names()
             collect(names, rows)
             if progress:
                 progress(len(rows))
             if wheel:
-                if previous is not None and names != previous:
+                names, step, step_limit, outcome = advance_wheel_page(
+                    visible_names, wheel, names, step, step_limit)
+                if outcome == "stopped":
+                    break
+                if outcome == "gap":
+                    collect(names, rows)
+                    break
+                if outcome == "retry":
+                    stable = 0
+                    continue
+                if outcome == "ok":
                     moved = True
-                    if not set(filter(None, previous)).intersection(filter(None, names)):
-                        overlap = False
-                stable = stable + 1 if names == previous else 0
-                if stable >= 5:
-                    full = top_reached and moved and overlap
-                    break
-                previous = names
-                if not wheel(-120):
-                    break
-                time.sleep(0.55)
+                    stable = 0
+                else:
+                    stable += 1
+                    if stable >= 3:
+                        full = top_reached and moved
+                        break
                 continue
             if not scroll:
                 break
@@ -545,7 +601,9 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
                 break
             previous = marker
             scroll.Scroll(uia.ScrollAmount_NoAmount, uia.ScrollAmount_SmallIncrement)
-            time.sleep(0.25)
+            names = wait_for_page(visible_names, names)
+        else:
+            collect(names, rows)
         # Some versions of Qt expose list items but ignore wheel events.
         # Fall back to one-row keyboard navigation so overlapping rows are
         # read without skipping an entire screen.
