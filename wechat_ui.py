@@ -395,7 +395,7 @@ class ArticleLinks:
         handle = self.gui.GetForegroundWindow()
         return handle and self.process.GetWindowThreadProcessId(handle)[1] == self.pid
 
-    def _click(self, point, right=False, expected=None):
+    def _click(self, point, right=False, expected=None, strict=False):
         handle = self.gui.WindowFromPoint(point)
         if not self._foreground() or not handle:
             LOG.warning("Copy URL click unavailable: foreground or window missing")
@@ -405,8 +405,10 @@ class ArticleLinks:
             return False
         self.api.SetCursorPos(point)
         time.sleep(0.06)
-        if expected is not None and self._hit_row(point, expected) is False:
-            return False
+        if expected is not None:
+            hit = self._hit_row(point, expected)
+            if hit is False or (strict and hit is not True):
+                return False
         self.api.mouse_event(self.con.MOUSEEVENTF_RIGHTDOWN if right else self.con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
         self.api.mouse_event(self.con.MOUSEEVENTF_RIGHTUP if right else self.con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         return True
@@ -453,6 +455,59 @@ class ArticleLinks:
             LOG.debug("Article keyboard context menu unavailable: %s", type(exc).__name__)
         LOG.warning("Copy URL not found for the verified article row")
         return ""
+
+    def delete_favorite(self, name, visible_names, expected_url=""):
+        """Delete only an exact visible row and an exact Delete menu command."""
+        if not self._foreground() or visible_names().count(name) != 1:
+            return False
+        if expected_url and self.copy(name) != expected_url:
+            LOG.warning("Delete skipped because the article URL could not be verified")
+            return False
+        original_window = self.gui.GetForegroundWindow()
+        item = self._find_row(name)
+        if not item:
+            return False
+        points = row_click_points(item.CurrentBoundingRectangle,
+                                  self.favorites.CurrentBoundingRectangle)
+        target = next((point for point in points if self._hit_row(point, item) is True), None)
+        if target is None or visible_names().count(name) != 1:
+            return False
+        if not self._click(target, right=True, expected=item, strict=True):
+            return False
+        condition = self.automation.CreateAndCondition(
+            self.automation.CreateOrCondition(
+                self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, "Delete"),
+                self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, "删除")),
+            self.automation.CreateAndCondition(
+                self.context_condition,
+                self.automation.CreatePropertyCondition(
+                    self.uia.UIA_ControlTypePropertyId, self.uia.UIA_MenuItemControlTypeId)))
+        menu = None
+        for _ in range(3):
+            time.sleep(0.12)
+            menu = self.root.FindFirstBuildCache(self.uia.TreeScope_Subtree, condition, self.menu_cache)
+            if menu:
+                break
+        if not menu:
+            self.api.keybd_event(self.con.VK_ESCAPE, 0, 0, 0)
+            self.api.keybd_event(self.con.VK_ESCAPE, 0, self.con.KEYEVENTF_KEYUP, 0)
+            return False
+        box = menu.CachedBoundingRectangle
+        if (box.right <= box.left or box.bottom <= box.top
+                or not self._click(((box.left + box.right) // 2, (box.top + box.bottom) // 2))):
+            return False
+        # If Weixin asks for its own confirmation, let the user confirm
+        # the native dialog. Never press an unverified confirmation button.
+        for _ in range(60):
+            time.sleep(0.5)
+            if not self._foreground():
+                return False
+            if (self.gui.GetForegroundWindow() == original_window
+                    and not self.favorites.CurrentIsOffscreen and name not in visible_names()):
+                time.sleep(0.25)
+                return (self.gui.GetForegroundWindow() == original_window
+                        and not self.favorites.CurrentIsOffscreen and name not in visible_names())
+        return False
 
     def _copy_at(self, point, item):
         before = self.clipboard.GetClipboardSequenceNumber()
@@ -555,7 +610,81 @@ class ArticleLinks:
             self.ole.OleUninitialize()
 
 
-def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True, known_urls=None):
+def scan_deletions(targets, account, visible_names, actions, wheel, scroll, uia,
+                   progress=None, max_pages=3000):
+    """Match trash entries against the current account and delete verified rows."""
+    if not account:
+        raise ValueError("无法确认当前微信账号，已停止同步删除。")
+    pending = {raw["id"]: (key, raw) for key, raw in targets.items()
+               if raw.get("account") == account and raw.get("date")}
+    if not pending:
+        raise ValueError("没有与当前微信账号匹配且日期可确认的收藏。")
+    deleted = []
+    ambiguous = set()
+    names = visible_names()
+    step, limit, stable = 1, 3, 0
+    for _ in range(max_pages):
+        matches = []
+        for name in names:
+            row = parse_item(name, account=account)
+            if row and row["id"] in pending:
+                matches.append((name, row["id"]))
+        for name, source_id in matches:
+            if sum(candidate == source_id for _, candidate in matches) != 1:
+                ambiguous.add(source_id)
+                continue
+            if source_id in ambiguous:
+                continue
+            key, raw = pending[source_id]
+            try:
+                confirmed = actions.delete_favorite(name, visible_names, raw.get("url", ""))
+            except Exception:
+                confirmed = False
+            if not confirmed:
+                return deleted, "有收藏无法确认删除，已停止，请检查微信窗口。"
+            deleted.append(key)
+            pending.pop(source_id)
+            if progress:
+                progress(len(deleted))
+            if not pending:
+                return deleted, "" if len(deleted) == len(targets) else "部分收藏与当前微信账号不匹配。"
+            # Removing a row changes the viewport, so re-read before matching
+            # another target instead of using stale row coordinates.
+            try:
+                names = visible_names()
+            except Exception:
+                return deleted, "微信收藏页面已不可读取，已停止。"
+            break
+        else:
+            if pending.keys() <= ambiguous:
+                break
+            try:
+                if wheel:
+                    names, step, limit, outcome = advance_wheel_page(
+                        visible_names, wheel, names, step, limit)
+                    if outcome in ("stopped", "gap"):
+                        break
+                    stable = stable + 1 if outcome == "stalled" else 0
+                    if stable >= 3:
+                        break
+                elif scroll and scroll.CurrentVerticallyScrollable:
+                    if scroll.CurrentVerticalScrollPercent >= 99.99:
+                        break
+                    scroll.Scroll(uia.ScrollAmount_NoAmount, uia.ScrollAmount_SmallIncrement)
+                    names = wait_for_page(visible_names, names)
+                else:
+                    break
+            except Exception:
+                return deleted, "微信收藏翻页失败，已停止。"
+    return deleted, "部分收藏未找到或无法唯一匹配。"
+
+
+def delete_wechat_favorites(targets, progress=None):
+    return capture_favorites(progress, links=False, deletion_targets=targets)
+
+
+def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
+                      known_urls=None, deletion_targets=None):
     """Read only the Favorites pane. Returns (records, full_list_reached)."""
     try:
         import comtypes
@@ -623,7 +752,7 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             return [(items.GetElement(index).CurrentName or "") for index in range(items.Length)]
 
         known_urls = known_urls or {}
-        if links:
+        if links or deletion_targets:
             try:
                 article_links = ArticleLinks(automation, root, favorites, uia)
             except (ImportError, OSError, comtypes.COMError) as exc:
@@ -682,6 +811,11 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             keys = keyboard_reader(favorites, automation, uia, item_condition)
             home = keys[0] if keys else None
             top_reached = rewind_to_top(visible_names, wheel, home, max_pages)
+        if deletion_targets is not None:
+            if not article_links:
+                raise ValueError("无法初始化微信收藏操作。")
+            return scan_deletions(deletion_targets, account, visible_names, article_links,
+                                  wheel, scroll, uia, progress, max_pages)
         rows = {}
         previous = None
         stable = 0

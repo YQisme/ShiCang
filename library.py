@@ -75,6 +75,8 @@ class Library:
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(favorites)")}
             if "deleted" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+            if "wechat_deleted" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
             self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
 
     def ingest(self, rows):
@@ -93,7 +95,7 @@ class Library:
                     VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                     title=excluded.title, body=excluded.body,
                     url=COALESCE(NULLIF(excluded.url,''),favorites.url),
-                    saved=excluded.saved, kind=excluded.kind, raw=excluded.raw""", record)
+                    saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0""", record)
         return added, updated, len(records)
 
     def known_article_urls(self):
@@ -146,6 +148,11 @@ class Library:
 
     def trash_count(self):
         return self.db.execute("SELECT count(*) FROM favorites WHERE deleted=1").fetchone()[0]
+
+    def mark_wechat_deleted(self, keys):
+        with self.db:
+            self.db.executemany("UPDATE favorites SET wechat_deleted=1 WHERE id=? AND deleted=1",
+                                [(key,) for key in keys])
 
     def empty_trash(self):
         with self.db:

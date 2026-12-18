@@ -14,7 +14,7 @@ import uuid
 import webbrowser
 
 from library import Library, normalize
-from wechat_ui import activate_weixin, capture_favorites
+from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
 
 
 ROOT = Path(__file__).resolve().parent
@@ -127,6 +127,7 @@ class App(tk.Tk):
         self.delete_button = ttk.Button(bar, text="删除所选", command=self.delete_selected)
         self.delete_button.pack(side="right", padx=(0, 8))
         self.empty_trash_button = ttk.Button(bar, text="清空回收站", command=self.empty_trash)
+        self.sync_delete_button = ttk.Button(bar, text="同步删除微信收藏", command=self.sync_delete)
 
         panels = ttk.Panedwindow(work, orient="horizontal")
         panels.pack(fill="both", expand=True)
@@ -211,8 +212,11 @@ class App(tk.Tk):
         old_focus = self.table.focus()
         self.table.delete(*self.table.get_children())
         for row in rows:
+            tags = row["tags"]
+            if row["wechat_deleted"]:
+                tags = (tags + " " if tags else "") + "微信已删除"
             self.table.insert("", "end", iid=row["id"], values=(display_date(row), row["title"],
-                                                                row["kind"], row["tags"]))
+                                                                row["kind"], tags))
         self.count.config(text=f"{len(rows)} 条收藏")
         self.archive_button.config(text="恢复所选" if archived else "归档所选")
         self.delete_button.config(text="恢复删除" if deleted else "删除所选")
@@ -221,9 +225,11 @@ class App(tk.Tk):
             self.count.config(text=f"{len(rows)} / {total} 条收藏")
             self.archive_button.pack_forget()
             self.empty_trash_button.pack(side="right", padx=(0, 8))
+            self.sync_delete_button.pack(side="right", padx=(0, 8))
             self.empty_trash_button.config(state="normal" if total else "disabled")
         else:
             self.empty_trash_button.pack_forget()
+            self.sync_delete_button.pack_forget()
             self.archive_button.pack(side="right")
         selected = [key for key in old_selection if key in self.records]
         if selected:
@@ -250,6 +256,7 @@ class App(tk.Tk):
         deleted = self.scope.get() == "回收站"
         self.archive_button.config(state="normal" if selected and not deleted else "disabled")
         self.delete_button.config(state="normal" if selected else "disabled")
+        self.sync_delete_button.config(state="normal" if deleted and self.deletion_targets() else "disabled")
         focused = self.table.focus()
         self.current = focused if focused in selected else selected[0] if selected else None
         row = self.records.get(self.current)
@@ -399,6 +406,51 @@ class App(tk.Tk):
         self.refresh()
         self.status.set(f"已清空回收站，永久删除 {removed} 条本地收藏")
 
+    def deletion_targets(self):
+        targets = {}
+        for key in self.table.selection():
+            row = self.records.get(key)
+            if not row or not row["deleted"] or row["wechat_deleted"]:
+                continue
+            source = json.loads(row["raw"])
+            source_id = source.get("id", "")
+            if (isinstance(source_id, str) and source_id.startswith("wechat-ui:")
+                    and source.get("account") and source.get("date")
+                    and source.get("text") and source.get("text") != source.get("type")):
+                targets[key] = {**source, "url": row["url"]}
+        return targets
+
+    def sync_delete(self):
+        if self.scope.get() != "回收站" or self.sync_button.instate(["disabled"]):
+            return
+        targets = self.deletion_targets()
+        if not targets:
+            return
+        if not messagebox.askyesno(
+                "同步删除微信收藏",
+                f"确定从微信原始收藏中删除选中的 {len(targets)} 条可匹配收藏？\n"
+                "这会影响微信收藏。若微信弹出确认框，请核对并确认。"
+                "手动添加或无法确认来源的收藏不会参与。",
+                parent=self):
+            return
+        self.sync_button.config(state="disabled")
+        self.sync_delete_button.config(state="disabled")
+        self.status.set("正在查找微信中的对应收藏…")
+        activate_weixin()
+        self.iconify()
+        self.update_idletasks()
+
+        def worker():
+            try:
+                deleted, reason = delete_wechat_favorites(
+                    targets, lambda count: self.results.put(("delete_progress", count)))
+                self.results.put(("delete_result", (deleted, len(targets), reason)))
+            except Exception as exc:
+                self.results.put(("delete_result", ([], len(targets), str(exc))))
+
+        self.after(350, lambda: threading.Thread(target=worker, daemon=True).start())
+        self.after(200, self.poll)
+
     def ingest(self, rows):
         added, updated, total = self.library.ingest(rows)
         self.refresh()
@@ -479,6 +531,8 @@ class App(tk.Tk):
         return key
 
     def sync(self):
+        if self.sync_button.instate(["disabled"]):
+            return
         auto_page = self.auto_page.get()
         copy_links = self.copy_links.get()
         known_urls = self.library.known_article_urls() if copy_links else {}
@@ -514,6 +568,21 @@ class App(tk.Tk):
         if success == "progress":
             self.status.set(f"正在读取微信收藏，已获取 {result} 条…")
             self.after(0, self.poll)
+            return
+        if success == "delete_progress":
+            self.status.set(f"已确认删除微信收藏 {result} 条…")
+            self.after(0, self.poll)
+            return
+        if success == "delete_result":
+            deleted, total, reason = result
+            self.library.mark_wechat_deleted(deleted)
+            self.sync_button.config(state="normal")
+            self.deiconify()
+            self.lift()
+            self.refresh()
+            self.status.set(f"已确认同步删除 {len(deleted)}/{total} 条微信收藏。")
+            if reason:
+                messagebox.showwarning("同步删除结果", self.status.get() + "\n" + reason)
             return
         self.sync_button.config(state="normal")
         self.deiconify()
