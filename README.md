@@ -1,5 +1,7 @@
 # 拾藏 · 微信收藏管理
 
+<img src="assets/logo.png" width="96" height="96" alt="拾藏 Logo">
+
 拾藏是 Windows 本地微信收藏管理工具，支持直接同步微信收藏、按日期和类型筛选、批量整理、提取文章链接以及内置阅读。首次启动会创建 SQLite 收藏库。
 
 ## 功能一览
@@ -10,7 +12,8 @@
 | 手动添加 | 单独录入一条本地收藏，支持标题、原文链接、类型、日期与文本内容 |
 | 同步效率 | 快速回到顶部、自适应向下滚动、页面重叠检查与回退、批量读取列表 |
 | 文章链接 | 自动提取原文 URL、查看、复制、重新同步补充缺失链接 |
-| 内置阅读 | 软件内阅读窗口、前进、后退、刷新、复制地址、系统浏览器打开 |
+| 内置阅读 | 使用系统 WebView2 的轻量阅读窗口、前进、后退、刷新、复制地址、系统浏览器打开 |
+| Windows 分发 | 独立可执行程序和轻量安装包构建，安装版使用当前用户的本地收藏库 |
 | 搜索与筛选 | 关键词、收藏类型、日期范围、指定一天、时间正序和倒序 |
 | 批量操作 | Ctrl/Shift 多选、单击多选、全选、取消全选、已选数量 |
 | 独立管理 | 自定义标签与备注、归档、恢复归档、删除、回收站恢复、永久删除所选及一键清空 |
@@ -24,13 +27,34 @@
 python app.py
 ```
 
-运行环境为 Windows、Python 3.10 或以上（含 Tkinter）。直接同步时需要登录电脑版微信，并使用 UI Automation；手动添加本地收藏无需登录微信。内置文章阅读器使用 PySide6 的 Qt WebEngine。
+运行环境为 Windows、Python 3.10 或以上（含 Tkinter）。直接同步时需要登录电脑版微信，并使用 UI Automation；手动添加本地收藏无需登录微信。内置文章阅读器使用 pywebview 和系统 Microsoft Edge WebView2 Runtime。
 
 缺少相关依赖时，可以在当前 Python 环境安装：
 
 ```powershell
-python -m pip install comtypes pywin32 PySide6
+python -m pip install -r requirements.txt
 ```
+
+## Windows 安装与分发
+
+项目支持构建 Windows x64 独立程序和 NSIS 安装包。轻量安装包包含 Python 运行时、UI Automation 依赖和阅读器程序，内置阅读器复用系统 WebView2 Runtime。
+
+- 安装包：`dist/Shicang-Setup.exe`。
+- 便携程序：`dist/Shicang/Shicang.exe`，必须保留同目录的 `_internal` 文件夹。
+- 安装过程中可选择安装目录，默认为 `%LOCALAPPDATA%\Programs\Shicang`。可选择空目录或现有拾藏安装目录；默认路径无需管理员权限。安装程序创建开始菜单快捷方式，并可选择创建桌面快捷方式。
+- 安装版和便携版把收藏数据库保存到 `%LOCALAPPDATA%\Shicang\data\favorites.sqlite3`，卸载或升级软件时保留收藏数据。分发包不包含开发电脑的个人收藏数据库。
+- 从包含 Qt WebEngine 的旧安装版本升级时，建议先关闭拾藏及其阅读窗口。安装器会清理旧版占用空间的内置 Qt 库；原收藏和用户数据保留在独立数据目录。
+- 如果安装电脑缺少 WebView2 Runtime，安装程序或内置阅读器会提示打开 [微软官方下载页](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)，安装运行时后即可使用内置阅读。微信同步和本地管理可以独立使用。
+- 当前构建未进行代码签名。
+
+在开发电脑上安装构建依赖（另需 NSIS 的 `makensis.exe`）：
+
+```powershell
+python -m pip install -r requirements-build.txt
+.\build_windows.ps1
+```
+
+若未找到 NSIS 编译器，脚本会生成便携 ZIP；也可通过 `-NsisCompiler` 指定编译器路径，或使用 `-PortableOnly` 只生成便携包。
 
 ## 同步微信收藏
 
@@ -59,7 +83,7 @@ python -m pip install comtypes pywin32 PySide6
 - 时间顺序可切换从旧到新或从新到旧。
 - 将开始日期和结束日期都设为同一天，即可查看当天收藏；也可只填写开始或结束日期。日期格式为 `YYYY-MM-DD`，点击“筛选”应用日期条件，“清除”重置筛选。
 - 按关键词、类型、日期筛选，关键词可匹配标题、收藏文本、原文地址、自定义标签及备注。
-- 单击条目查看标题、正文及链接。选中有链接的文章后，点击“内置打开”在拾藏的独立阅读窗口浏览原文，支持前进、后退、刷新和复制地址；也可点击“浏览器”使用系统浏览器打开。媒体类收藏目前显示其可用文本信息。
+- 单击条目查看标题、正文及链接。选中有链接的文章后，点击“内置打开”在拾藏的独立 WebView2 阅读窗口浏览原文，使用窗口顶部菜单前进、后退、刷新和复制地址；也可点击“浏览器打开”使用系统浏览器。媒体类收藏目前显示其可用文本信息。
 - 支持 Ctrl+单击多选、Shift+单击连续选择；开启“单击多选”后可以直接点击多个条目。点击“全选”或列表内按 Ctrl+A 选中当前筛选结果，按 Esc 或点击“取消全选”取消选择。选中的收藏可批量归档、删除或恢复。
 - 点击“归档所选”将收藏移至“已归档”，切换到已归档列表后点击“恢复所选”可放回全部收藏。
 - 选择收藏后点击“删除所选”或按 Delete 键，将收藏移入本地回收站。切换到“回收站”后可恢复选中的收藏。重新同步会保留删除状态；微信原始收藏不会被删除。
@@ -70,7 +94,7 @@ python -m pip install comtypes pywin32 PySide6
 
 ## 数据存储与备份
 
-本地数据保存在项目目录的 `favorites.sqlite3`，包括收藏内容、地址、日期、标签、备注及归档、删除状态。关闭工具后可以备份该数据库。项目的 `.gitignore` 排除了本地收藏数据库、Python 缓存及诊断日志等文件，避免提交个人收藏数据。
+源码运行时，本地数据保存在项目目录的 `favorites.sqlite3`；打包版本使用 `%LOCALAPPDATA%\Shicang\data\favorites.sqlite3`。这些数据库包括收藏内容、地址、日期、标签、备注及归档、删除状态。关闭工具后可以备份或迁移数据库。项目的 `.gitignore` 排除了本地收藏数据库、构建产物、Python 缓存及诊断日志等文件，避免提交个人收藏数据。
 
 ## 文档维护
 

@@ -1,0 +1,57 @@
+param(
+    [string]$NsisCompiler,
+    [switch]$PortableOnly
+)
+
+$ErrorActionPreference = "Stop"
+$project = $PSScriptRoot
+$appDir = Join-Path $project "dist\Shicang"
+$outputDir = Join-Path $project "dist"
+$packagingDeps = Join-Path $project "build\packaging-deps"
+$readerDeps = Join-Path $project "build\reader-deps"
+$previousPythonPath = $env:PYTHONPATH
+Push-Location $project
+try {
+    $dependencyPaths = @($packagingDeps, $readerDeps) | Where-Object { Test-Path -LiteralPath $_ }
+    $env:PYTHONPATH = (@($dependencyPaths; $previousPythonPath) | Where-Object { $_ }) -join ";"
+    $pythonArgs = @("-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
+        "--name", "Shicang", "--hidden-import", "comtypes.gen",
+        "--hidden-import", "webview.platforms.winforms", "--hidden-import", "webview.platforms.edgechromium",
+        "--exclude-module", "PySide6", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5",
+        "--exclude-module", "shiboken6", "--exclude-module", "numpy",
+        "--distpath", $outputDir, "--workpath", (Join-Path $project "build\pyinstaller"),
+        "--specpath", (Join-Path $project "build"), "app.py")
+    python @pythonArgs
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)." }
+    python (Join-Path $project "fix_runtime_dlls.py") (Join-Path $appDir "_internal")
+    if ($LASTEXITCODE -ne 0) { throw "OpenSSL runtime verification failed ($LASTEXITCODE)." }
+    Copy-Item -LiteralPath (Join-Path $project "README.md") -Destination $appDir
+
+    if (-not $PortableOnly) {
+        if (-not $NsisCompiler) {
+            $compiler = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($compiler) {
+                $NsisCompiler = $compiler.Source
+            } else {
+                $localNsis = Join-Path $project "build\nsis"
+                if (Test-Path -LiteralPath $localNsis) {
+                    $NsisCompiler = Get-ChildItem -LiteralPath $localNsis -Filter makensis.exe -File -Recurse |
+                        Select-Object -First 1 -ExpandProperty FullName
+                }
+            }
+        }
+        if ($NsisCompiler) {
+            & $NsisCompiler /INPUTCHARSET UTF8 "/DAPP_DIR=$appDir" "/DOUTPUT_DIR=$outputDir" (Join-Path $project "installer.nsi")
+            if ($LASTEXITCODE -ne 0) { throw "NSIS build failed ($LASTEXITCODE)." }
+            Write-Host (Join-Path $outputDir "Shicang-Setup.exe")
+            return
+        }
+        Write-Warning "NSIS not found. Creating the portable distribution instead."
+    }
+    $archive = Join-Path $outputDir "Shicang-Portable.zip"
+    Compress-Archive -LiteralPath $appDir -DestinationPath $archive -CompressionLevel Optimal -Force
+    Write-Host $archive
+} finally {
+    $env:PYTHONPATH = $previousPythonPath
+    Pop-Location
+}

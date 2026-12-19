@@ -2,6 +2,8 @@ import datetime as dt
 import ctypes
 import json
 import importlib.util
+import logging
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -14,11 +16,20 @@ import uuid
 import webbrowser
 
 from library import Library, normalize
+from article_reader import WEBVIEW2_DOWNLOAD, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
 
 
 ROOT = Path(__file__).resolve().parent
 INK, GREEN, PAPER, MUTED, LINE = "#24372e", "#176b51", "#f3f5f1", "#68756c", "#d9e1d9"
+
+
+def data_directory():
+    if getattr(sys, "frozen", False):
+        directory = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Shicang" / "data"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+    return ROOT
 
 
 def display_date(row):
@@ -39,7 +50,7 @@ class App(tk.Tk):
         self.geometry(f"{width}x{height}")
         self.minsize(960, 600)
         self.configure(bg=PAPER)
-        self.library = Library(ROOT / "favorites.sqlite3")
+        self.library = Library(data_directory() / "favorites.sqlite3")
         self.current = None
         self.records = {}
         self.results = queue.Queue()
@@ -328,23 +339,36 @@ class App(tk.Tk):
     def open_link(self):
         row = self.records.get(self.current)
         if row and row["url"].lower().startswith(("http://", "https://")):
+            frozen = getattr(sys, "frozen", False)
             try:
-                available = importlib.util.find_spec("PySide6.QtWebEngineWidgets") is not None
+                available = (frozen or importlib.util.find_spec("webview") is not None
+                             or (ROOT / "build" / "reader-deps" / "webview").is_dir())
             except (ImportError, ModuleNotFoundError):
                 available = False
             if not available:
                 messagebox.showerror("内置阅读器不可用",
-                                     "缺少 PySide6 WebEngine。可安装 PySide6 后使用内置阅读器，"
+                                     "缺少 pywebview。安装项目依赖后可使用内置阅读器，"
                                      "或点击「浏览器」打开原文。", parent=self)
                 return
+            if not webview2_available():
+                if messagebox.askyesno(
+                        "缺少 WebView2",
+                        "内置阅读器需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？",
+                        parent=self):
+                    webbrowser.open(WEBVIEW2_DOWNLOAD)
+                return
             try:
-                process = subprocess.Popen(
-                    [sys.executable, str(ROOT / "article_reader.py")],
-                    stdin=subprocess.PIPE, text=True, encoding="utf-8",
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    cwd=ROOT)
-                with process.stdin:
-                    process.stdin.write(row["url"] + "\n")
+                if frozen:
+                    process = subprocess.Popen(
+                        [sys.executable, "--article-reader", row["url"]],
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                else:
+                    process = subprocess.Popen(
+                        [sys.executable, str(ROOT / "article_reader.py")],
+                        stdin=subprocess.PIPE, text=True, encoding="utf-8",
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), cwd=ROOT)
+                    with process.stdin:
+                        process.stdin.write(row["url"] + "\n")
                 self.status.set("正在打开内置文章阅读器…")
                 self.after(1800, lambda: self.reader_started(process))
             except (OSError, ValueError) as exc:
@@ -628,6 +652,12 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--article-reader":
+        from article_reader import main as run_article_reader
+        run_article_reader(sys.argv[2])
+    if getattr(sys, "frozen", False):
+        logging.basicConfig(filename=data_directory() / "shicang.log",
+                            level=logging.INFO, encoding="utf-8")
     # Match UI Automation's physical screen coordinates, including high-DPI desktops.
     if hasattr(ctypes, "windll"):
         try:
