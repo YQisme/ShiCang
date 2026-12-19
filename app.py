@@ -45,6 +45,9 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("拾藏 · 微信收藏管理")
+        icon_path = ROOT / "assets" / "logo.ico"
+        if icon_path.is_file():
+            self.iconbitmap(default=str(icon_path))
         width = min(1480, int(self.winfo_screenwidth() * .9))
         height = min(900, int(self.winfo_screenheight() * .86))
         self.geometry(f"{width}x{height}")
@@ -87,6 +90,11 @@ class App(tk.Tk):
     def build(self):
         header = tk.Frame(self, bg=INK, padx=24, pady=18)
         header.pack(fill="x")
+        logo_path = ROOT / "assets" / "logo-48.png"
+        if logo_path.is_file():
+            self.header_logo = tk.PhotoImage(file=str(logo_path))
+            tk.Label(header, image=self.header_logo, bg=INK, borderwidth=0).pack(
+                side="left", padx=(0, 12))
         tk.Label(header, text="拾 藏", font=("Microsoft YaHei UI", 22, "bold"),
                  fg="white", bg=INK).pack(side="left")
         tk.Label(header, text="微信收藏管理", fg="#b5c9bd", bg=INK,
@@ -652,6 +660,11 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    if hasattr(ctypes, "windll"):
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Shicang.Favorites")
+        except OSError:
+            pass
     if len(sys.argv) == 3 and sys.argv[1] == "--article-reader":
         from article_reader import main as run_article_reader
         run_article_reader(sys.argv[2])

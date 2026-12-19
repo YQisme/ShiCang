@@ -15,7 +15,10 @@ try {
     $dependencyPaths = @($packagingDeps, $readerDeps) | Where-Object { Test-Path -LiteralPath $_ }
     $env:PYTHONPATH = (@($dependencyPaths; $previousPythonPath) | Where-Object { $_ }) -join ";"
     $pythonArgs = @("-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
-        "--name", "Shicang", "--hidden-import", "comtypes.gen",
+        "--name", "Shicang", "--icon", (Join-Path $project "assets\logo.ico"),
+        "--add-data", ((Join-Path $project "assets\logo.ico") + ":assets"),
+        "--add-data", ((Join-Path $project "assets\logo-48.png") + ":assets"),
+        "--hidden-import", "comtypes.gen",
         "--hidden-import", "webview.platforms.winforms", "--hidden-import", "webview.platforms.edgechromium",
         "--exclude-module", "PySide6", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5",
         "--exclude-module", "shiboken6", "--exclude-module", "numpy",
@@ -26,6 +29,9 @@ try {
     python (Join-Path $project "fix_runtime_dlls.py") (Join-Path $appDir "_internal")
     if ($LASTEXITCODE -ne 0) { throw "OpenSSL runtime verification failed ($LASTEXITCODE)." }
     Copy-Item -LiteralPath (Join-Path $project "README.md") -Destination $appDir
+    $assetsDir = Join-Path $appDir "assets"
+    New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $project "assets\logo.png") -Destination $assetsDir
 
     if (-not $PortableOnly) {
         if (-not $NsisCompiler) {

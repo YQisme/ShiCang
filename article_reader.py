@@ -83,7 +83,9 @@ def main(initial_url=None):
         MenuAction("浏览器打开", lambda: webbrowser.open(current_url())),
     ]
     window.events.loaded += update_title
-    webview.start(gui="edgechromium", private_mode=True, menu=menu)
+    icon = Path(__file__).resolve().parent / "assets" / "logo.ico"
+    webview.start(gui="edgechromium", private_mode=True, menu=menu,
+                  icon=str(icon) if icon.is_file() else None)
 
 
 if __name__ == "__main__":
