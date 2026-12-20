@@ -339,7 +339,7 @@ def matches_delete_prompt(prompt, expected_text):
     if not excerpt:
         return False
     return expected == excerpt or (
-        len(excerpt) >= (8 if truncated else 4) and expected.startswith(excerpt))
+        truncated and len(excerpt) >= 8 and expected.startswith(excerpt))
 
 
 def is_delete_warning(text):
@@ -401,7 +401,7 @@ class ArticleLinks:
                 self.uia.UIA_ControlTypePropertyId, self.uia.UIA_ListItemControlTypeId))
         return self.favorites.FindFirst(self.uia.TreeScope_Children, condition)
 
-    def _hit_row(self, point, expected):
+    def _hit_row(self, point, expected, strict=False):
         """Reject coordinates that resolve to another row or another control."""
         try:
             element = self.automation.ElementFromPoint(self.uia.tagPOINT(*point))
@@ -412,7 +412,22 @@ class ArticleLinks:
                 if self.automation.CompareElements(element, expected):
                     return True
                 if element.CurrentControlType == self.uia.UIA_ListItemControlTypeId:
-                    return element.CurrentName == expected.CurrentName
+                    if element.CurrentName != expected.CurrentName:
+                        return False
+                    if not strict:
+                        return True
+                    # Qt may return a different proxy for the same virtual row.
+                    # Require the hit row to belong to the active result list.
+                    parent = walker.GetParentElement(element)
+                    for _ in range(8):
+                        if not parent or parent.CurrentProcessId != self.pid:
+                            break
+                        if self.automation.CompareElements(parent, self.favorites):
+                            return True
+                        if parent.CurrentControlType == self.uia.UIA_ListControlTypeId:
+                            break
+                        parent = walker.GetParentElement(parent)
+                    return False
                 if self.automation.CompareElements(element, self.favorites):
                     # Some Qt builds identify only the list, not its child row.
                     return None
@@ -425,6 +440,93 @@ class ArticleLinks:
         handle = self.gui.GetForegroundWindow()
         return handle and self.process.GetWindowThreadProcessId(handle)[1] == self.pid
 
+    def search_favorites(self, title):
+        """Enter a title in the Favorites search and wait for a settled result list."""
+        if not self._foreground():
+            raise ValueError("微信收藏窗口不在前台。")
+
+        def controls(control_type, predicate):
+            window = self.automation.ElementFromHandle(self.gui.GetForegroundWindow())
+            condition = self.automation.CreatePropertyCondition(
+                self.uia.UIA_ControlTypePropertyId, control_type)
+            found = window.FindAll(self.uia.TreeScope_Subtree, condition)
+            return [element for element in (found.GetElement(i) for i in range(found.Length))
+                    if element.CurrentProcessId == self.pid and not element.CurrentIsOffscreen
+                    and element.CurrentIsEnabled and predicate(element)]
+
+        def search_control(element):
+            label = " ".join((element.CurrentName or "", element.CurrentAutomationId or "",
+                              element.CurrentHelpText or "")).casefold()
+            return "search" in label or "搜索" in label or "搜寻" in label
+
+        def search_edits():
+            return controls(self.uia.UIA_EditControlTypeId, search_control)
+
+        edits = search_edits()
+        if not edits:
+            buttons = controls(self.uia.UIA_ButtonControlTypeId, search_control)
+            if len(buttons) == 1:
+                buttons[0].GetCurrentPattern(self.uia.UIA_InvokePatternId).QueryInterface(
+                    self.uia.IUIAutomationInvokePattern).Invoke()
+                for _ in range(10):
+                    time.sleep(0.15)
+                    edits = search_edits()
+                    if edits:
+                        break
+        if len(edits) != 1:
+            raise ValueError("无法唯一识别微信收藏搜索框。")
+        edit = edits[0]
+        value = edit.GetCurrentPattern(self.uia.UIA_ValuePatternId).QueryInterface(
+            self.uia.IUIAutomationValuePattern)
+        if value.CurrentIsReadOnly:
+            raise ValueError("微信收藏搜索框无法输入。")
+
+        def result_lists():
+            lists = controls(self.uia.UIA_ListControlTypeId, lambda element:
+                             search_control(element) or element.CurrentAutomationId == "fav_detail_list")
+            search_lists = [element for element in lists if search_control(element)]
+            return search_lists or lists
+
+        def names(element):
+            condition = self.automation.CreatePropertyCondition(
+                self.uia.UIA_ControlTypePropertyId, self.uia.UIA_ListItemControlTypeId)
+            rows = element.FindAll(self.uia.TreeScope_Children, condition)
+            return tuple(rows.GetElement(i).CurrentName or "" for i in range(rows.Length))
+
+        before = result_lists()
+        previous = names(before[0]) if len(before) == 1 else None
+        edit.SetFocus()
+        value.SetValue(title)
+        stable = 0
+        last = None
+        for attempt in range(30):
+            time.sleep(0.2)
+            if not self._foreground() or value.CurrentValue != title:
+                raise ValueError("无法确认微信收藏搜索内容。")
+            if attempt == 7 and last is None:
+                focused = self.automation.GetFocusedElement()
+                if focused and self.automation.CompareElements(focused, edit):
+                    self.api.keybd_event(self.con.VK_RETURN, 0, 0, 0)
+                    self.api.keybd_event(self.con.VK_RETURN, 0, self.con.KEYEVENTF_KEYUP, 0)
+            lists = result_lists()
+            if len(lists) != 1:
+                stable = 0
+                continue
+            result = lists[0]
+            current = names(result)
+            # Weixin names fav_detail_list after the active search query.
+            # This confirms the result pane even when repeating the same query.
+            named_for_query = (result.CurrentAutomationId == "fav_detail_list"
+                               and (result.CurrentName or "").strip() == title)
+            if current == previous and not (named_for_query or search_control(result)):
+                continue
+            stable = stable + 1 if current == last else 0
+            last = current
+            if stable >= 4:
+                self.favorites = result
+                return result
+        raise ValueError("无法确认微信收藏搜索结果已加载。")
+
     def _click(self, point, right=False, expected=None, strict=False):
         handle = self.gui.WindowFromPoint(point)
         if not self._foreground() or not handle:
@@ -435,8 +537,15 @@ class ArticleLinks:
             return False
         self.api.SetCursorPos(point)
         time.sleep(0.06)
+        actual = self.api.GetCursorPos()
+        if actual != point or not self._foreground():
+            LOG.warning("Weixin click cancelled: cursor or foreground changed")
+            return False
+        handle = self.gui.WindowFromPoint(actual)
+        if not handle or self.process.GetWindowThreadProcessId(handle)[1] != self.pid:
+            return False
         if expected is not None:
-            hit = self._hit_row(point, expected)
+            hit = self._hit_row(actual, expected, strict=strict)
             if hit is False or (strict and hit is not True):
                 return False
         self.api.mouse_event(self.con.MOUSEEVENTF_RIGHTDOWN if right else self.con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
@@ -486,24 +595,56 @@ class ArticleLinks:
         LOG.warning("Copy URL not found for the verified article row")
         return ""
 
-    def delete_favorite(self, name, visible_names, expected_url=""):
-        """Delete only an exact visible row and an exact Delete menu command."""
-        if not self._foreground() or visible_names().count(name) != 1:
-            return False
-        if expected_url and self.copy(name) != expected_url:
-            LOG.warning("Delete skipped because the article URL could not be verified")
-            return False
-        original_window = self.gui.GetForegroundWindow()
+    def _focus_delete_row(self, name):
+        """Select and focus the search result using UIA before opening its menu."""
         item = self._find_row(name)
         if not item:
             return False
-        points = row_click_points(item.CurrentBoundingRectangle,
-                                  self.favorites.CurrentBoundingRectangle)
-        target = next((point for point in points if self._hit_row(point, item) is True), None)
-        if target is None or visible_names().count(name) != 1:
+        try:
+            selection = item.GetCurrentPattern(self.uia.UIA_SelectionItemPatternId)
+            if selection:
+                selection = selection.QueryInterface(self.uia.IUIAutomationSelectionItemPattern)
+                selection.Select()
+                if not selection.CurrentIsSelected:
+                    return False
+        except Exception as exc:
+            LOG.debug("Weixin row selection pattern unavailable: %s", type(exc).__name__)
+        try:
+            item = self._find_row(name)
+            if not item:
+                return False
+            item.SetFocus()
+            focused = self.automation.GetFocusedElement()
+            return bool(focused and self.automation.CompareElements(focused, item))
+        except Exception as exc:
+            LOG.debug("Weixin row focus unavailable: %s", type(exc).__name__)
             return False
-        if not self._click(target, right=True, expected=item, strict=True):
+
+    def _keyboard_context_menu(self):
+        self.api.keybd_event(self.con.VK_SHIFT, 0, 0, 0)
+        try:
+            self.api.keybd_event(self.con.VK_F10, 0, 0, 0)
+            self.api.keybd_event(self.con.VK_F10, 0, self.con.KEYEVENTF_KEYUP, 0)
+        finally:
+            self.api.keybd_event(self.con.VK_SHIFT, 0, self.con.KEYEVENTF_KEYUP, 0)
+
+    def _find_delete_menu(self, condition):
+        for _ in range(5):
+            time.sleep(0.12)
+            menus = self.root.FindAllBuildCache(self.uia.TreeScope_Subtree, condition, self.menu_cache)
+            if menus.Length == 1:
+                return menus.GetElement(0)
+            if menus.Length > 1:
+                raise ValueError("无法唯一确认微信删除菜单。")
+        return None
+
+    def delete_favorite(self, name, visible_names, title, account):
+        """Delete a uniquely matching visible title using the exact Delete menu command."""
+        if not self._foreground() or matching_titles(visible_names(), title, account) != [name]:
             return False
+        parsed = parse_item(name, account=account)
+        requires_title_confirmation = parsed["title"].strip() != title
+        original_window = self.gui.GetForegroundWindow()
         condition = self.automation.CreateAndCondition(
             self.automation.CreateOrCondition(
                 self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, "Delete"),
@@ -512,22 +653,50 @@ class ArticleLinks:
                 self.context_condition,
                 self.automation.CreatePropertyCondition(
                     self.uia.UIA_ControlTypePropertyId, self.uia.UIA_MenuItemControlTypeId)))
+        if self.root.FindFirst(self.uia.TreeScope_Subtree, self.context_condition):
+            LOG.warning("Delete skipped: a Weixin context menu was already open")
+            return False
         menu = None
-        for _ in range(3):
-            time.sleep(0.12)
-            menu = self.root.FindFirstBuildCache(self.uia.TreeScope_Subtree, condition, self.menu_cache)
-            if menu:
-                break
+        if self._focus_delete_row(name):
+            if not self._foreground() or matching_titles(visible_names(), title, account) != [name]:
+                return False
+            item = self._find_row(name)
+            focused = self.automation.GetFocusedElement()
+            if item and focused and self.automation.CompareElements(focused, item):
+                self._keyboard_context_menu()
+                menu = self._find_delete_menu(condition)
+        if not menu and self._foreground():
+            # A focus/selection change may scroll Qt's virtual list. Resolve
+            # the row again and only accept a hit on that exact UIA element.
+            if self.root.FindFirst(self.uia.TreeScope_Subtree, self.context_condition):
+                LOG.warning("Delete skipped: keyboard context menu did not expose Delete")
+                self.api.keybd_event(self.con.VK_ESCAPE, 0, 0, 0)
+                self.api.keybd_event(self.con.VK_ESCAPE, 0, self.con.KEYEVENTF_KEYUP, 0)
+                return False
+            item = self._find_row(name)
+            if not item or matching_titles(visible_names(), title, account) != [name]:
+                return False
+            points = row_click_points(item.CurrentBoundingRectangle,
+                                      self.favorites.CurrentBoundingRectangle)
+            try:
+                point, available = item.GetClickablePoint()
+                if available:
+                    points.insert(0, (point.x, point.y))
+            except Exception:
+                pass
+            for point in points:
+                if self._click(point, right=True, expected=item, strict=True):
+                    menu = self._find_delete_menu(condition)
+                    break
         if not menu:
-            self.api.keybd_event(self.con.VK_ESCAPE, 0, 0, 0)
-            self.api.keybd_event(self.con.VK_ESCAPE, 0, self.con.KEYEVENTF_KEYUP, 0)
+            LOG.warning("Delete skipped: could not open the context menu on the matched search result")
+            if self._foreground():
+                self.api.keybd_event(self.con.VK_ESCAPE, 0, 0, 0)
+                self.api.keybd_event(self.con.VK_ESCAPE, 0, self.con.KEYEVENTF_KEYUP, 0)
             return False
         box = menu.CachedBoundingRectangle
         if (box.right <= box.left or box.bottom <= box.top
                 or not self._click(((box.left + box.right) // 2, (box.top + box.bottom) // 2))):
-            return False
-        expected = parse_item(name)
-        if not expected:
             return False
         confirmation_clicked = False
         for _ in range(60):
@@ -536,7 +705,7 @@ class ArticleLinks:
                 return False
             if not confirmation_clicked:
                 try:
-                    result = self.confirm_delete_dialog(expected["text"])
+                    result = self.confirm_delete_dialog(title)
                 except Exception as exc:
                     LOG.debug("Waiting for Weixin confirmation controls: %s", type(exc).__name__)
                     continue
@@ -545,6 +714,9 @@ class ArticleLinks:
                 confirmation_clicked = result is True
             if (self.gui.GetForegroundWindow() == original_window
                     and not self.favorites.CurrentIsOffscreen and name not in visible_names()):
+                if requires_title_confirmation and not confirmation_clicked:
+                    LOG.warning("Delete result did not expose a title confirmation for a combined search card")
+                    return False
                 time.sleep(0.25)
                 return (self.gui.GetForegroundWindow() == original_window
                         and not self.favorites.CurrentIsOffscreen and name not in visible_names())
@@ -623,12 +795,7 @@ class ArticleLinks:
         if not focused or not self.automation.CompareElements(focused, item):
             return ""
         before = self.clipboard.GetClipboardSequenceNumber()
-        self.api.keybd_event(self.con.VK_SHIFT, 0, 0, 0)
-        try:
-            self.api.keybd_event(self.con.VK_F10, 0, 0, 0)
-            self.api.keybd_event(self.con.VK_F10, 0, self.con.KEYEVENTF_KEYUP, 0)
-        finally:
-            self.api.keybd_event(self.con.VK_SHIFT, 0, self.con.KEYEVENTF_KEYUP, 0)
+        self._keyboard_context_menu()
         return self._copy_open_menu(before)
 
     def _copy_open_menu(self, before):
@@ -706,73 +873,110 @@ class ArticleLinks:
             self.ole.OleUninitialize()
 
 
-def scan_deletions(targets, account, visible_names, actions, wheel, scroll, uia,
-                   progress=None, max_pages=3000):
-    """Match trash entries against the current account and delete verified rows."""
-    if not account:
-        raise ValueError("无法确认当前微信账号，已停止同步删除。")
-    pending = {raw["id"]: (key, raw) for key, raw in targets.items()
-               if raw.get("account") == account and raw.get("date")}
-    if not pending:
-        raise ValueError("没有与当前微信账号匹配且日期可确认的收藏。")
-    deleted = []
-    ambiguous = set()
+def matching_titles(names, title, account):
+    matches = []
+    for name in names:
+        row = parse_item(name, account=account)
+        # Search cards expose the title immediately followed by the summary,
+        # source and date, often without a separator or accessible title child.
+        # The complete query must be at the start of the parsed card text;
+        # the deletion dialog independently verifies the title before confirming.
+        if row and row["text"].lstrip().startswith(title):
+            matches.append(name)
+    return matches
+
+
+def scan_deletions(key, title, account, visible_names, actions, wheel, scroll, uia,
+                   max_pages=3000):
+    """Find a unique visible exact title within the search results."""
     names = visible_names()
     step, limit, stable = 1, 3, 0
     for _ in range(max_pages):
-        matches = []
-        for name in names:
-            row = parse_item(name, account=account)
-            if row and row["id"] in pending:
-                matches.append((name, row["id"]))
-        for name, source_id in matches:
-            if sum(candidate == source_id for _, candidate in matches) != 1:
-                ambiguous.add(source_id)
-                continue
-            if source_id in ambiguous:
-                continue
-            key, raw = pending[source_id]
+        matches = matching_titles(names, title, account)
+        if len(matches) > 1:
+            break
+        if matches:
             try:
-                confirmed = actions.delete_favorite(name, visible_names, raw.get("url", ""))
+                confirmed = actions.delete_favorite(matches[0], visible_names, title, account)
             except Exception:
                 confirmed = False
             if not confirmed:
-                return deleted, "有收藏无法确认删除，已停止，请检查微信窗口。"
-            deleted.append(key)
-            pending.pop(source_id)
-            if progress:
-                progress(len(deleted))
-            if not pending:
-                return deleted, "" if len(deleted) == len(targets) else "部分收藏与当前微信账号不匹配。"
-            # Removing a row changes the viewport, so re-read before matching
-            # another target instead of using stale row coordinates.
-            try:
-                names = visible_names()
-            except Exception:
-                return deleted, "微信收藏页面已不可读取，已停止。"
-            break
-        else:
-            if pending.keys() <= ambiguous:
-                break
-            try:
-                if wheel:
-                    names, step, limit, outcome = advance_wheel_page(
-                        visible_names, wheel, names, step, limit)
-                    if outcome in ("stopped", "gap"):
-                        break
-                    stable = stable + 1 if outcome == "stalled" else 0
-                    if stable >= 3:
-                        break
-                elif scroll and scroll.CurrentVerticallyScrollable:
-                    if scroll.CurrentVerticalScrollPercent >= 99.99:
-                        break
-                    scroll.Scroll(uia.ScrollAmount_NoAmount, uia.ScrollAmount_SmallIncrement)
-                    names = wait_for_page(visible_names, names)
-                else:
+                return [], "有收藏无法确认删除，已停止，请检查微信窗口。"
+            return [key], ""
+        try:
+            if wheel:
+                names, step, limit, outcome = advance_wheel_page(
+                    visible_names, wheel, names, step, limit)
+                if outcome in ("stopped", "gap"):
                     break
-            except Exception:
-                return deleted, "微信收藏翻页失败，已停止。"
-    return deleted, "部分收藏未找到或无法唯一匹配。"
+                stable = stable + 1 if outcome == "stalled" else 0
+                if stable >= 3:
+                    break
+            elif scroll and scroll.CurrentVerticallyScrollable:
+                if scroll.CurrentVerticalScrollPercent >= 99.99:
+                    break
+                scroll.Scroll(uia.ScrollAmount_NoAmount, uia.ScrollAmount_SmallIncrement)
+                names = wait_for_page(visible_names, names)
+            else:
+                break
+        except Exception:
+            return [], "微信收藏翻页失败，已停止。"
+    return [], "部分收藏未找到或无法唯一匹配。"
+
+
+def search_deletions(targets, account, actions, visible_names, uia, progress=None, max_pages=3000):
+    if not account:
+        raise ValueError("无法确认当前微信账号，已停止同步删除。")
+    groups = {}
+    for key, raw in targets.items():
+        title = (raw.get("title") or "").strip()
+        source_id = raw.get("id", "")
+        manual = isinstance(source_id, str) and source_id.startswith("manual:")
+        if title and (manual or raw.get("account") == account):
+            groups.setdefault(title, []).append(key)
+    if not groups:
+        raise ValueError("没有与当前微信账号匹配且标题可确认的收藏。")
+
+    deleted = []
+    for title, keys in groups.items():
+        if len(keys) != 1:
+            continue
+        restore_cursor = None
+        try:
+            results = actions.search_favorites(title)
+            names = visible_names(results)
+            if not names:
+                continue
+            scroll = None
+            wheel = None
+            if not matching_titles(names, title, account):
+                try:
+                    pattern = results.GetCurrentPattern(uia.UIA_ScrollPatternId)
+                    if pattern:
+                        scroll = pattern.QueryInterface(uia.IUIAutomationScrollPattern)
+                except Exception:
+                    pass
+                if not scroll:
+                    control = wheel_reader(results)
+                    if control:
+                        wheel, restore_cursor = control
+            confirmed, reason = scan_deletions(
+                keys[0], title, account, lambda: visible_names(results), actions, wheel, scroll, uia,
+                max_pages)
+            deleted.extend(confirmed)
+            if confirmed and progress:
+                progress(len(deleted))
+            if reason and reason != "部分收藏未找到或无法唯一匹配。":
+                return deleted, reason
+        except Exception as exc:
+            return deleted, f"搜索或读取微信收藏失败：{exc}"
+        finally:
+            if restore_cursor:
+                try:
+                    restore_cursor()
+                except Exception as exc:
+                    LOG.warning("Cursor restoration failed: %s", type(exc).__name__)
+    return deleted, "" if len(deleted) == len(targets) else "部分收藏未找到或无法唯一匹配，或账号、标题不符合要求。"
 
 
 def delete_wechat_favorites(targets, progress=None):
@@ -835,16 +1039,17 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
         name_cache.AddProperty(uia.UIA_NamePropertyId)
         cached_names = True
 
-        def visible_names():
+        def visible_names(list_element=None):
             nonlocal cached_names
+            list_element = list_element if list_element is not None else favorites
             if cached_names:
                 try:
-                    items = favorites.FindAllBuildCache(
+                    items = list_element.FindAllBuildCache(
                         uia.TreeScope_Children, item_condition, name_cache)
                     return [(items.GetElement(index).CachedName or "") for index in range(items.Length)]
                 except (comtypes.COMError, ValueError):
                     cached_names = False
-            items = favorites.FindAll(uia.TreeScope_Children, item_condition)
+            items = list_element.FindAll(uia.TreeScope_Children, item_condition)
             return [(items.GetElement(index).CurrentName or "") for index in range(items.Length)]
 
         known_urls = known_urls or {}
@@ -853,6 +1058,12 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
                 article_links = ArticleLinks(automation, root, favorites, uia)
             except (ImportError, OSError, comtypes.COMError) as exc:
                 LOG.warning("Clipboard setup failed: %s", type(exc).__name__)
+
+        if deletion_targets is not None:
+            if not article_links:
+                raise ValueError("无法初始化微信收藏操作。")
+            return search_deletions(deletion_targets, account, article_links, visible_names,
+                                    uia, progress, max_pages)
 
         failed_links = {}
 
@@ -907,11 +1118,6 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             keys = keyboard_reader(favorites, automation, uia, item_condition)
             home = keys[0] if keys else None
             top_reached = rewind_to_top(visible_names, wheel, home, max_pages)
-        if deletion_targets is not None:
-            if not article_links:
-                raise ValueError("无法初始化微信收藏操作。")
-            return scan_deletions(deletion_targets, account, visible_names, article_links,
-                                  wheel, scroll, uia, progress, max_pages)
         rows = {}
         previous = None
         stable = 0

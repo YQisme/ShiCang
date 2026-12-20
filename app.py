@@ -466,10 +466,11 @@ class App(tk.Tk):
                 continue
             source = json.loads(row["raw"])
             source_id = source.get("id", "")
-            if (isinstance(source_id, str) and source_id.startswith("wechat-ui:")
-                    and source.get("account") and source.get("date")
-                    and source.get("text") and source.get("text") != source.get("type")):
-                targets[key] = {**source, "url": row["url"]}
+            if not isinstance(source_id, str) or not row["title"].strip():
+                continue
+            if ((source_id.startswith("wechat-ui:") and source.get("account"))
+                    or (source_id.startswith("manual:") and source.get("title"))):
+                targets[key] = {**source, "title": row["title"]}
         return targets
 
     def sync_delete(self):
@@ -480,14 +481,14 @@ class App(tk.Tk):
             return
         if not messagebox.askyesno(
                 "同步删除微信收藏",
-                f"确定从微信原始收藏中删除选中的 {len(targets)} 条可匹配收藏？\n"
+                f"确定按标题搜索并从微信原始收藏中删除选中的 {len(targets)} 条收藏？\n"
                 "这会永久删除微信收藏。工具会核对并自动点击微信确认框中的删除按钮。"
-                "手动添加或无法确认来源的收藏不会参与。",
+                "手动添加的收藏将在当前登录的微信账号中按标题匹配。",
                 parent=self):
             return
         self.sync_button.config(state="disabled")
         self.sync_delete_button.config(state="disabled")
-        self.status.set("正在查找微信中的对应收藏…")
+        self.status.set("正在按标题搜索微信中的对应收藏…")
         activate_weixin()
         self.iconify()
         self.update_idletasks()
