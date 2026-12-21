@@ -95,7 +95,7 @@ Section "拾藏（必选）" SEC_MAIN
     StrCmp $0 "0.0.0.0" runtime_missing runtime_done
     runtime_missing:
     IfSilent runtime_done
-    MessageBox MB_YESNO|MB_ICONINFORMATION "内置阅读器需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？" IDNO runtime_done
+    MessageBox MB_YESNO|MB_ICONINFORMATION "拾藏新版界面和内置阅读器需要 Microsoft Edge WebView2 Runtime。是否打开微软官方下载页？" IDNO runtime_done
     ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"
     runtime_done:
 SectionEnd

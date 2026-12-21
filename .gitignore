@@ -10,6 +10,7 @@ venv/
 htmlcov/
 build/
 dist/
+node_modules/
 *.egg-info/
 
 # 本地微信收藏数据及 SQLite 临时文件

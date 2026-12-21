@@ -1,0 +1,239 @@
+"""Local WebView desktop bridge for the existing favorites services."""
+from contextlib import contextmanager
+from datetime import date
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+
+from article_reader import article_url, webview2_available, WEBVIEW2_DOWNLOAD
+from library import Library, normalize
+from wechat_db import capture_database, database_candidates, cipher_candidates
+from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
+
+
+class DesktopAPI:
+    def __init__(self, database):
+        self._database = Path(database)
+        self._window = None
+        self._lock = threading.Lock()
+        self._job = {"running": False, "message": "本地收藏库已就绪", "revision": 0}
+        self._database_path = None
+        self._cipher_path = None
+
+    @contextmanager
+    def _library(self):
+        library = Library(self._database)
+        try:
+            yield library
+        finally:
+            library.db.close()
+
+    @staticmethod
+    def _tags(row):
+        source = json.loads(row['raw'])
+        imported = source.get('wechat_tags')
+        if not isinstance(imported, list):
+            imported = (row['wechat_tags'] or '').split(', ')
+        custom = (row['tags'] or '').replace('，', ',').split(',')
+        return list(dict.fromkeys(tag.strip() for tag in (*imported, *custom) if isinstance(tag, str) and tag.strip()))
+
+    @staticmethod
+    def _delete_target(row):
+        source = json.loads(row['raw'])
+        identifier = source.get('id', '')
+        if row['deleted'] and not row['wechat_deleted'] and row['title'].strip() and isinstance(identifier, str):
+            if (identifier.startswith('wechat-ui:') and source.get('account')) or (identifier.startswith('manual:') and source.get('title')):
+                return {**source, 'title': row['title']}
+        return None
+
+    def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True):
+        for value in (start, end):
+            if value and date.fromisoformat(value).isoformat() != value:
+                raise ValueError('请输入有效日期。')
+        if start and end and start > end:
+            raise ValueError('开始日期不能晚于结束日期。')
+        archived, deleted = scope == '已归档', scope == '回收站'
+        with self._library() as library:
+            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, archived, deleted)
+            scope_rows = library.query(archived=archived, deleted=deleted) if keyword or kind not in ('', '全部类型') or start or end else rows
+            labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
+            items = [{**{key: row[key] for key in ('id', 'title', 'saved', 'kind', 'url', 'wechat_deleted')},
+                      'labels': self._tags(row), 'can_delete_wechat': bool(self._delete_target(row))} for row in rows]
+            counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
+                      for name, condition in [('全部收藏', 'deleted=0 AND archived=0'), ('已归档', 'deleted=0 AND archived=1'), ('回收站', 'deleted=1')]}
+            return {'items': items, 'kinds': library.kinds(), 'labels': labels, 'counts': counts}
+
+    def get_item(self, key):
+        with self._library() as library:
+            row = library.db.execute('SELECT * FROM favorites WHERE id=?', (key,)).fetchone()
+            if row is None:
+                return None
+            return {name: row[name] for name in ('id', 'title', 'body', 'url', 'saved', 'kind', 'tags', 'note', 'wechat_tags')}
+
+    def save(self, key, tags, note):
+        with self._library() as library:
+            library.edit(key, tags, note)
+
+    def add_manual(self, title, url, kind, saved, body):
+        title, url, body = title.strip(), url.strip(), body.strip()
+        if not (title or url or body):
+            raise ValueError('请至少填写标题、链接或内容。')
+        if url:
+            article_url(url)
+        if date.fromisoformat(saved).isoformat() != saved:
+            raise ValueError('日期格式应为 YYYY-MM-DD。')
+        row = {'id': f'manual:{uuid.uuid4()}', 'title': title, 'url': url, 'type': kind, 'date': saved, 'text': body}
+        with self._library() as library:
+            library.ingest([row])
+        return normalize(row)[0]
+
+    def archive(self, keys, archived):
+        with self._library() as library:
+            library.archive(list(dict.fromkeys(keys)), archived)
+
+    def set_deleted(self, keys, deleted):
+        with self._library() as library:
+            library.set_deleted(list(dict.fromkeys(keys)), deleted)
+
+    def purge(self, keys):
+        with self._library() as library:
+            return library.purge_trash(list(dict.fromkeys(keys)))
+
+    def empty_trash(self):
+        with self._library() as library:
+            return library.empty_trash()
+
+    def open_article(self, url, external=False):
+        url = article_url(url)
+        if external:
+            webbrowser.open(url)
+            return
+        command = [sys.executable, '--article-reader', url] if getattr(sys, 'frozen', False) else [sys.executable, str(Path(__file__).with_name('article_reader.py')), url]
+        subprocess.Popen(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def copy_link(self, url):
+        import win32clipboard
+        import win32con
+        url = article_url(url)
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(url, win32con.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+
+    def job_status(self):
+        with self._lock:
+            return dict(self._job)
+
+    def _message(self, message):
+        with self._lock:
+            self._job['message'] = message
+
+    def _start(self, operation, foreground=False, message='正在同步…'):
+        with self._lock:
+            if self._job['running']:
+                raise ValueError('已有同步任务正在运行。')
+            self._job.update(running=True, message=message)
+
+        def worker():
+            try:
+                if foreground:
+                    self._window.minimize()
+                    activate_weixin()
+                    time.sleep(.35)
+                message = operation()
+            except Exception as exc:
+                message = f'同步失败：{exc}'
+            finally:
+                if foreground:
+                    try:
+                        self._window.restore()
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._job.update(running=False, message=message, revision=self._job['revision'] + 1)
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def sync_database(self):
+        import webview
+        if self.job_status()['running']:
+            return False
+        candidates = database_candidates() if not self._database_path else []
+        initial = self._database_path or (candidates[0] if candidates else None)
+        selected = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(initial.parent if initial else Path.home()),
+                                                   file_types=('微信收藏数据库 (*.db)',))
+        if not selected:
+            return False
+        self._database_path = Path(selected[0])
+        if not self._cipher_path or not self._cipher_path.is_file():
+            candidates = cipher_candidates()
+            if candidates:
+                self._cipher_path = candidates[0]
+            else:
+                selected = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=('SQLCipher (*.dll)',))
+                if not selected:
+                    raise ValueError('请选择 DB Browser for SQLCipher 的 sqlcipher.dll。')
+                self._cipher_path = Path(selected[0])
+        database, cipher = self._database_path, self._cipher_path
+
+        def operation():
+            rows = capture_database(database, cipher, lambda n: self._message(f'后台读取数据库，已获取 {n} 条收藏…'))
+            with self._library() as library:
+                added, updated, total = library.ingest(rows)
+            links = sum(bool(row.get('url')) for row in rows)
+            tagged = sum(bool(row.get('wechat_tags')) for row in rows)
+            tags = f'，含微信标签 {tagged} 条' if all('wechat_tags' in row for row in rows) else '，当前标签表不可读取'
+            return f'数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条{tags}。'
+        return self._start(operation, message='正在后台验证微信数据库…')
+
+    def sync_window(self, automatic=True, links=True):
+        def operation():
+            with self._library() as library:
+                known = library.known_article_urls() if links else {}
+            rows, full = capture_favorites(lambda n: self._message(f'微信窗口读取中，已获取 {n} 条…'), automatic=automatic, links=links, known_urls=known)
+            with self._library() as library:
+                added, updated, total = library.ingest(rows)
+            suffix = '；尚未确认列表末尾' if automatic and not full else ''
+            return f'窗口同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条{suffix}。'
+        return self._start(operation, foreground=automatic or links)
+
+    def sync_delete(self, keys):
+        with self._library() as library:
+            records = {row['id']: row for row in library.query(deleted=True)}
+            targets = {key: target for key in dict.fromkeys(keys) if key in records and (target := self._delete_target(records[key]))}
+        if not targets:
+            raise ValueError('没有可以同步删除的微信收藏。')
+
+        def operation():
+            removed, reason = delete_wechat_favorites(targets, lambda n: self._message(f'已确认删除微信收藏 {n} 条…'))
+            with self._library() as library:
+                library.mark_wechat_deleted(removed)
+            return f'已确认删除微信收藏 {len(removed)}/{len(targets)} 条。' + (reason or '')
+        return self._start(operation, foreground=True, message='正在微信中查找选中的收藏…')
+
+
+def launch(database):
+    root = Path(__file__).resolve().parent
+    local_dependencies = root / 'build' / 'reader-deps'
+    if not getattr(sys, 'frozen', False) and local_dependencies.is_dir():
+        sys.path.insert(0, str(local_dependencies))
+    import webview
+    if not webview2_available():
+        webbrowser.open(WEBVIEW2_DOWNLOAD)
+        raise RuntimeError('缺少 Microsoft Edge WebView2 Runtime，请安装后重试。')
+    ui = root / ('web-ui' if getattr(sys, 'frozen', False) else 'build/web-ui') / 'index.html'
+    if not ui.is_file():
+        raise RuntimeError('前端尚未构建，请执行 npm install --prefix frontend 及 npm run build --prefix frontend。')
+    api = DesktopAPI(database)
+    webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = True
+    api._window = webview.create_window('拾藏 · 微信收藏管理', str(ui), js_api=api,
+                                        width=1440, height=900, min_size=(1000, 650), text_select=True)
+    webview.start(gui='edgechromium', private_mode=True, icon=str(root / 'assets' / 'logo.ico'))

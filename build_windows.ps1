@@ -12,12 +12,15 @@ $readerDeps = Join-Path $project "build\reader-deps"
 $previousPythonPath = $env:PYTHONPATH
 Push-Location $project
 try {
+    npm run build --prefix (Join-Path $project "frontend")
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed ($LASTEXITCODE). Run npm install --prefix frontend first." }
     $dependencyPaths = @($packagingDeps, $readerDeps) | Where-Object { Test-Path -LiteralPath $_ }
     $env:PYTHONPATH = (@($dependencyPaths; $previousPythonPath) | Where-Object { $_ }) -join ";"
     $pythonArgs = @("-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
         "--name", "Shicang", "--icon", (Join-Path $project "assets\logo.ico"),
         "--add-data", ((Join-Path $project "assets\logo.ico") + ":assets"),
         "--add-data", ((Join-Path $project "assets\logo-48.png") + ":assets"),
+        "--add-data", ((Join-Path $project "build\web-ui") + ":web-ui"),
         "--hidden-import", "comtypes.gen",
         "--hidden-import", "webview.platforms.winforms", "--hidden-import", "webview.platforms.edgechromium",
         "--exclude-module", "PySide6", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5",
