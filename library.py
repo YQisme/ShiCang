@@ -77,6 +77,8 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
             if "wechat_deleted" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
+            if "wechat_tags" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_tags TEXT NOT NULL DEFAULT ''")
             self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
 
     def ingest(self, rows):
@@ -96,6 +98,10 @@ class Library:
                     title=excluded.title, body=excluded.body,
                     url=COALESCE(NULLIF(excluded.url,''),favorites.url),
                     saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0""", record)
+                source = json.loads(record[-1])
+                if "wechat_tags" in source:
+                    self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
+                                    (", ".join(source["wechat_tags"]), record[0]))
         return added, updated, len(records)
 
     def known_article_urls(self):
@@ -114,7 +120,7 @@ class Library:
             conditions.append("archived=?")
             args.append(int(archived))
         if keyword:
-            conditions.append("(instr(lower(title || ' ' || body || ' ' || tags || ' ' || note || ' ' || url), lower(?)) > 0)")
+            conditions.append("(instr(lower(title || ' ' || body || ' ' || tags || ' ' || wechat_tags || ' ' || note || ' ' || url), lower(?)) > 0)")
             args.append(keyword)
         if kind:
             conditions.append("kind=?")

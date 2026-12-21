@@ -247,6 +247,9 @@ class App(tk.Tk):
         self.body = tk.Text(right, height=2, wrap="word", bg="#F5F8F6", fg=INK, relief="flat",
                             padx=12, pady=9, spacing1=3, spacing3=4, font=(FONT, 10), state="disabled")
         self.body.pack(fill="both", expand=True, pady=(3, 6))
+        self.wechat_tags_label = ttk.Label(editor, text="", foreground=MUTED, style="Card.TLabel", wraplength=400)
+        self.wechat_tags_label.pack(anchor="w", fill="x")
+        right.bind("<Configure>", lambda event: self.wechat_tags_label.configure(wraplength=max(160, event.width - 32)), add="+")
         ttk.Label(editor, text="我的标签（逗号分隔）", foreground=MUTED, style="Card.TLabel").pack(anchor="w", pady=(3, 3))
         self.tag_entry = ttk.Entry(editor, textvariable=self.tags)
         self.tag_entry.pack(fill="x")
@@ -279,7 +282,7 @@ class App(tk.Tk):
         old_focus = self.table.focus()
         self.table.delete(*self.table.get_children())
         for index, row in enumerate(rows):
-            tags = row["tags"]
+            tags = ", ".join(part for part in (row["wechat_tags"], row["tags"]) if part)
             if row["wechat_deleted"]:
                 tags = (tags + " " if tags else "") + "微信已删除"
             self.table.insert("", "end", iid=row["id"], values=(display_date(row), row["title"],
@@ -346,6 +349,7 @@ class App(tk.Tk):
             else:
                 self.body.insert("1.0", "没有匹配的收藏。可以同步微信收藏或手动添加。")
         self.body.config(state="disabled")
+        self.wechat_tags_label.config(text=f'微信标签：{row["wechat_tags"] or "无"}' if row else "")
         self.tags.set(row["tags"] if row else "")
         self.note.delete("1.0", "end")
         if row:
@@ -704,9 +708,10 @@ class App(tk.Tk):
                 finally:
                     library.db.close()
                 links = sum(bool(row.get("url")) for row in records)
-                self.results.put(("db_result", (totals, links, None)))
+                tagged = sum(bool(row.get("wechat_tags")) for row in records) if all("wechat_tags" in row for row in records) else None
+                self.results.put(("db_result", (totals, links, tagged, None)))
             except Exception as exc:
-                self.results.put(("db_result", (None, 0, str(exc))))
+                self.results.put(("db_result", (None, 0, None, str(exc))))
 
         threading.Thread(target=worker, daemon=True).start()
         self.after(200, self.poll)
@@ -726,7 +731,7 @@ class App(tk.Tk):
             self.after(0, self.poll)
             return
         if success == "db_result":
-            totals, links, error = result
+            totals, links, tagged, error = result
             self.sync_button.config(state="normal")
             self.db_sync_button.config(state="normal")
             self.sync_delete_button.config(state="normal" if self.scope.get() == "回收站"
@@ -742,6 +747,10 @@ class App(tk.Tk):
                 if not editing:
                     self.refresh()
                 self.status.set(f"数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条。")
+                if tagged is None:
+                    self.status.set(self.status.get() + " 当前标签表无法读取，保留已导入标签。")
+                else:
+                    self.status.set(self.status.get() + f" 含微信标签 {tagged} 条。")
                 if editing:
                     self.status.set(self.status.get() + " 保存备注或重新筛选后刷新列表。")
             except Exception as exc:

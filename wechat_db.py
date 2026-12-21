@@ -108,6 +108,7 @@ def read_snapshot(database, dll_path, key, salt, account, progress=None):
     dll.sqlite3_exec.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     dll.sqlite3_close.argtypes = [ctypes.c_void_p]
     rows = []
+    tags_by_favorite = {}
     callback_error = []
     callback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
                                     ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p))
@@ -125,6 +126,16 @@ def read_snapshot(database, dll_path, key, salt, account, progress=None):
             callback_error.append(exc)
             return 1
 
+    @callback_type
+    def collect_tag(_, count, values, columns):
+        local_id = values[0].decode('utf-8', 'replace') if values[0] else ''
+        name = values[1].decode('utf-8', 'replace').strip() if values[1] else ''
+        if local_id and name:
+            names = tags_by_favorite.setdefault(local_id, [])
+            if name not in names:
+                names.append(name)
+        return 0
+
     # The target is an encrypted temporary snapshot, including its WAL.
     code = dll.sqlite3_open_v2(str(database).encode('utf-8'), ctypes.byref(db), 2, None)
     try:
@@ -139,6 +150,14 @@ def read_snapshot(database, dll_path, key, salt, account, progress=None):
             raise callback_error[0]
         if code:
             raise ValueError('收藏数据库读取失败，可能是版本不兼容或快照已损坏。')
+        tag_sql = b'''SELECT f.local_id,t.name FROM fav_bind_tag_db_item b
+            JOIN fav_db_item f ON f.local_id=b.fav_local_id
+            JOIN fav_tag_db_item t ON t.local_id=b.tag_local_id
+            WHERE b.op_code=1 ORDER BY f.local_id,t.seq,t.name'''
+        if dll.sqlite3_exec(db, tag_sql, collect_tag, None, None) == 0:
+            for row in rows:
+                local_id = row['id'].removeprefix('wechat-db:')
+                row['wechat_tags'] = tags_by_favorite.get(local_id, [])
         return rows
     finally:
         if db:
