@@ -132,9 +132,9 @@ class App(tk.Tk):
         tk.Label(brand, text="拾藏", font=(FONT, 20, "bold"), fg=SURFACE, bg=INK).pack(anchor="w")
         tk.Label(brand, text="微信收藏管理", fg="#B9D2C7", bg=INK,
                  font=(FONT, 9)).pack(anchor="w")
-        self.db_sync_button = ttk.Button(header, text="后台同步", style="Accent.TButton", command=self.sync_database)
+        self.db_sync_button = ttk.Button(header, text="数据库同步（后台）", style="Accent.TButton", command=self.sync_database)
         self.db_sync_button.pack(side="right")
-        self.sync_button = ttk.Button(header, text="界面同步", command=self.sync)
+        self.sync_button = ttk.Button(header, text="微信窗口同步（前台）", command=self.sync)
         self.sync_button.pack(side="right", padx=(0, 8))
         ttk.Button(header, text="手动添加", command=self.manual_add_dialog).pack(side="right", padx=(0, 10))
 
@@ -686,13 +686,13 @@ class App(tk.Tk):
                 selected = filedialog.askopenfilename(parent=self, title="选择 DB Browser for SQLCipher 的 sqlcipher.dll",
                                                        filetypes=[("SQLCipher", "sqlcipher.dll")])
                 if not selected:
-                    self.status.set("后台同步需要安装 DB Browser for SQLCipher 并选择 sqlcipher.dll。")
+                    self.status.set("数据库同步需要安装 DB Browser for SQLCipher 并选择 sqlcipher.dll。")
                     return
                 self.cipher_path = Path(selected)
         self.sync_button.config(state="disabled")
         self.db_sync_button.config(state="disabled")
         self.sync_delete_button.config(state="disabled")
-        self.status.set("正在后台验证收藏库并读取数据…")
+        self.status.set("正在后台验证微信数据库并读取收藏…")
         database, cipher = self.database_path, self.cipher_path
 
         def worker():
@@ -722,7 +722,7 @@ class App(tk.Tk):
             self.after(0, self.poll)
             return
         if success == "db_progress":
-            self.status.set(f"正在后台读取微信收藏，已获取 {result} 条…")
+            self.status.set(f"正在后台读取微信数据库，已获取 {result} 条收藏…")
             self.after(0, self.poll)
             return
         if success == "db_result":
@@ -732,7 +732,7 @@ class App(tk.Tk):
             self.sync_delete_button.config(state="normal" if self.scope.get() == "回收站"
                                           and self.deletion_targets() else "disabled")
             if error:
-                self.status.set(f"后台同步失败：{error}")
+                self.status.set(f"数据库同步失败：{error}")
                 return
             try:
                 current = self.records.get(self.current)
@@ -741,11 +741,11 @@ class App(tk.Tk):
                 added, updated, total = totals
                 if not editing:
                     self.refresh()
-                self.status.set(f"后台同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条。")
+                self.status.set(f"数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条。")
                 if editing:
                     self.status.set(self.status.get() + " 保存备注或重新筛选后刷新列表。")
             except Exception as exc:
-                self.status.set(f"后台同步保存失败：{exc}")
+                self.status.set(f"数据库同步保存失败：{exc}")
             return
         if success == "delete_progress":
             self.status.set(f"已确认删除微信收藏 {result} 条…")
