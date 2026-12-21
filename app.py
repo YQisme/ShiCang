@@ -21,7 +21,9 @@ from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorite
 
 
 ROOT = Path(__file__).resolve().parent
-INK, GREEN, PAPER, MUTED, LINE = "#24372e", "#176b51", "#f3f5f1", "#68756c", "#d9e1d9"
+INK, GREEN, PAPER, MUTED, LINE = "#213B34", "#14785E", "#EDF2EF", "#60736C", "#D8E2DD"
+SURFACE, MINT, DANGER = "#FFFFFF", "#DFEFE7", "#A34444"
+FONT = "Microsoft YaHei UI"
 
 
 def data_directory():
@@ -76,101 +78,136 @@ class App(tk.Tk):
     def setup_style(self):
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure(".", font=("Microsoft YaHei UI", 10), foreground=INK)
+        style.configure(".", font=(FONT, 10), foreground=INK, background=PAPER,
+                        bordercolor=LINE, lightcolor=LINE, darkcolor=LINE)
         style.configure("TFrame", background=PAPER)
         style.configure("TLabel", background=PAPER)
-        style.configure("TButton", padding=(12, 7), background="#e4eae4", borderwidth=0)
-        style.configure("Accent.TButton", background=GREEN, foreground="white")
-        style.map("Accent.TButton", background=[("active", "#11523e"), ("disabled", "#9caea5")])
-        style.configure("Treeview", rowheight=42, background="white", fieldbackground="white",
-                        borderwidth=0, font=("Microsoft YaHei UI", 10))
-        style.configure("Treeview.Heading", padding=10, background="#e5ebe5", foreground=INK)
-        style.map("Treeview", background=[("selected", "#d4e9df")], foreground=[("selected", INK)])
+        style.configure("Card.TFrame", background=SURFACE)
+        style.configure("Card.TLabel", background=SURFACE)
+        style.configure("Card.TCheckbutton", background=SURFACE)
+        style.configure("TButton", padding=(10, 5), background=SURFACE, borderwidth=1,
+                        relief="flat")
+        style.map("TButton", background=[("disabled", "#E8EDEA"), ("active", MINT)],
+                  foreground=[("disabled", "#879791")], bordercolor=[("focus", GREEN)])
+        style.configure("Accent.TButton", background=GREEN, foreground=SURFACE,
+                        bordercolor=GREEN, font=(FONT, 10, "bold"))
+        style.map("Accent.TButton", background=[("disabled", "#BACBC3"), ("active", "#0E6049")],
+                  foreground=[("disabled", SURFACE), ("!disabled", SURFACE)])
+        style.configure("Danger.TButton", foreground=DANGER)
+        style.map("Danger.TButton", background=[("active", "#FAE8E6"), ("disabled", "#E8EDEA")],
+                  foreground=[("disabled", "#879791"), ("!disabled", DANGER)])
+        style.configure("TEntry", padding=(9, 6), fieldbackground=SURFACE, borderwidth=1)
+        style.configure("Compact.TButton", padding=(6, 4))
+        style.configure("Compact.Accent.TButton", padding=(6, 4))
+        style.configure("TCombobox", padding=(7, 5), fieldbackground=SURFACE, arrowsize=13)
+        style.map("TCombobox", fieldbackground=[("readonly", SURFACE)], selectbackground=[("readonly", SURFACE)],
+                  selectforeground=[("readonly", INK)], bordercolor=[("focus", GREEN)])
+        style.map("TEntry", bordercolor=[("focus", GREEN)], fieldbackground=[("readonly", "#F6F8F7")])
+        style.configure("Scope.TRadiobutton", padding=(15, 8), background=PAPER, foreground=MUTED,
+                        font=(FONT, 10, "bold"))
+        style.layout("Scope.TRadiobutton", style.layout("TButton"))
+        style.map("Scope.TRadiobutton", background=[("selected", MINT), ("active", SURFACE)],
+                  foreground=[("selected", GREEN), ("active", INK)])
+        style.configure("Treeview", rowheight=39, background=SURFACE, fieldbackground=SURFACE,
+                        borderwidth=0, font=(FONT, 10))
+        style.configure("Treeview.Heading", padding=(9, 10), background="#E6EEEA", foreground=MUTED,
+                        font=(FONT, 9, "bold"), relief="flat")
+        style.map("Treeview", background=[("selected", MINT)], foreground=[("selected", INK)])
+        style.configure("TScrollbar", background="#C7D6CF", troughcolor=PAPER, borderwidth=0, arrowsize=12)
+        style.configure("TPanedwindow", background=PAPER, sashwidth=10)
 
     def build(self):
-        header = tk.Frame(self, bg=INK, padx=24, pady=18)
+        header = tk.Frame(self, bg=INK, padx=24, pady=9)
         header.pack(fill="x")
         logo_path = ROOT / "assets" / "logo-48.png"
         if logo_path.is_file():
             self.header_logo = tk.PhotoImage(file=str(logo_path))
             tk.Label(header, image=self.header_logo, bg=INK, borderwidth=0).pack(
                 side="left", padx=(0, 12))
-        tk.Label(header, text="拾 藏", font=("Microsoft YaHei UI", 22, "bold"),
-                 fg="white", bg=INK).pack(side="left")
-        tk.Label(header, text="微信收藏管理", fg="#b5c9bd", bg=INK,
-                 font=("Microsoft YaHei UI", 11)).pack(side="left", padx=18)
+        brand = tk.Frame(header, bg=INK)
+        brand.pack(side="left")
+        tk.Label(brand, text="拾藏", font=(FONT, 20, "bold"), fg=SURFACE, bg=INK).pack(anchor="w")
+        tk.Label(brand, text="微信收藏管理", fg="#B9D2C7", bg=INK,
+                 font=(FONT, 9)).pack(anchor="w")
         self.sync_button = ttk.Button(header, text="同步微信收藏", style="Accent.TButton", command=self.sync)
         self.sync_button.pack(side="right")
         ttk.Button(header, text="手动添加", command=self.manual_add_dialog).pack(side="right", padx=(0, 10))
 
-        filters = ttk.Frame(self, padding=(24, 20, 24, 12))
+        filters = ttk.Frame(self, padding=(20, 14, 20, 10))
         filters.pack(fill="x")
-        ttk.Label(filters, text="搜索").grid(row=0, column=0, sticky="w")
+        ttk.Label(filters, text="搜索收藏", foreground=MUTED).grid(row=0, column=0, sticky="w", pady=(0, 3))
         ttk.Entry(filters, textvariable=self.search).grid(row=1, column=0, sticky="ew", padx=(0, 14))
         ttk.Label(filters, text="类型").grid(row=0, column=1, sticky="w")
-        self.kind_picker = ttk.Combobox(filters, textvariable=self.kind, state="readonly", width=12)
+        self.kind_picker = ttk.Combobox(filters, textvariable=self.kind, state="readonly", width=10)
         self.kind_picker.grid(row=1, column=1, padx=(0, 14))
         ttk.Label(filters, text="开始日期").grid(row=0, column=2, sticky="w")
-        ttk.Entry(filters, textvariable=self.start, width=13).grid(row=1, column=2, padx=(0, 5))
+        ttk.Entry(filters, textvariable=self.start, width=11).grid(row=1, column=2, padx=(0, 5))
         ttk.Label(filters, text="至").grid(row=1, column=3, padx=4)
         ttk.Label(filters, text="结束日期").grid(row=0, column=4, sticky="w")
-        ttk.Entry(filters, textvariable=self.end, width=13).grid(row=1, column=4, padx=(0, 14))
+        ttk.Entry(filters, textvariable=self.end, width=11).grid(row=1, column=4, padx=(0, 14))
         ttk.Label(filters, text="时间顺序").grid(row=0, column=5, sticky="w")
         ttk.Combobox(filters, textvariable=self.sort, values=["从旧到新", "从新到旧"],
-                     state="readonly", width=12).grid(row=1, column=5, padx=(0, 12))
-        ttk.Button(filters, text="筛选", command=self.refresh).grid(row=1, column=6)
+                     state="readonly", width=10).grid(row=1, column=5, padx=(0, 12))
+        ttk.Button(filters, text="筛选", style="Accent.TButton", command=self.refresh).grid(row=1, column=6)
         ttk.Button(filters, text="清除", command=self.clear).grid(row=1, column=7, padx=(8, 0))
         filters.columnconfigure(0, weight=1)
-        ttk.Label(filters, text="日期格式 YYYY-MM-DD；只填开始日期可查看该日及之后的收藏",
-                  foreground=MUTED).grid(row=2, column=2, columnspan=6, sticky="w", pady=(6, 0))
+        ttk.Label(filters, text="日期格式 YYYY-MM-DD", foreground=MUTED).grid(
+            row=2, column=2, columnspan=3, sticky="w", pady=(3, 0))
         self.search.trace_add("write", lambda *_: self.refresh())
         self.kind.trace_add("write", lambda *_: self.refresh())
         self.sort.trace_add("write", lambda *_: self.refresh())
         self.bind("<Return>", lambda event: self.refresh() if event.widget.winfo_class() == "TEntry" else None)
 
-        ttk.Label(self, textvariable=self.status, foreground=MUTED, padding=(24, 7)).pack(
-            side="bottom", fill="x")
-        work = ttk.Frame(self, padding=(24, 0, 24, 6))
+        footer = tk.Frame(self, bg=SURFACE, padx=20, pady=7, highlightthickness=1, highlightbackground=LINE)
+        footer.pack(side="bottom", fill="x")
+        tk.Label(footer, textvariable=self.status, fg=MUTED, bg=SURFACE, font=(FONT, 9)).pack(side="left")
+        work = ttk.Frame(self, padding=(20, 0, 20, 8))
         work.pack(fill="both", expand=True)
-        bar = ttk.Frame(work)
-        bar.pack(fill="x", pady=(0, 8))
-        ttk.Combobox(bar, values=["全部收藏", "已归档", "回收站"], state="readonly",
-                     textvariable=self.scope, width=12).pack(side="left")
+        navigation = ttk.Frame(work)
+        navigation.pack(fill="x", pady=(2, 8))
+        for scope in ("全部收藏", "已归档", "回收站"):
+            ttk.Radiobutton(navigation, text=scope, value=scope, variable=self.scope,
+                            style="Scope.TRadiobutton").pack(side="left", padx=(0, 4))
         self.scope.trace_add("write", lambda *_: self.refresh())
-        self.count = ttk.Label(bar, text="", foreground=MUTED)
-        self.count.pack(side="left", padx=12)
-        ttk.Checkbutton(bar, text="自动翻页", variable=self.auto_page).pack(side="left", padx=8)
-        ttk.Checkbutton(bar, text="获取文章链接", variable=self.copy_links).pack(side="left", padx=8)
+        ttk.Checkbutton(navigation, text="获取文章链接", variable=self.copy_links).pack(side="right", padx=(8, 0))
+        ttk.Checkbutton(navigation, text="自动翻页", variable=self.auto_page).pack(side="right", padx=8)
+        bar = ttk.Frame(work)
+        bar.pack(fill="x", pady=(0, 9))
+        self.count = ttk.Label(bar, text="", font=(FONT, 12, "bold"), foreground=INK)
+        self.count.pack(side="left", padx=(4, 0))
         self.archive_button = ttk.Button(bar, text="归档所选", command=self.archive)
         self.archive_button.pack(side="right")
-        self.delete_button = ttk.Button(bar, text="删除所选", command=self.delete_selected)
+        self.delete_button = ttk.Button(bar, text="删除所选", style="Danger.TButton", command=self.delete_selected)
         self.delete_button.pack(side="right", padx=(0, 8))
-        self.empty_trash_button = ttk.Button(bar, text="清空回收站", command=self.empty_trash)
-        self.sync_delete_button = ttk.Button(bar, text="同步删除微信收藏", command=self.sync_delete)
+        self.empty_trash_button = ttk.Button(bar, text="清空回收站", style="Danger.TButton", command=self.empty_trash)
+        self.sync_delete_button = ttk.Button(bar, text="同步删除微信收藏", style="Danger.TButton", command=self.sync_delete)
 
         panels = ttk.Panedwindow(work, orient="horizontal")
         panels.pack(fill="both", expand=True)
-        left = ttk.Frame(panels)
-        right = ttk.Frame(panels, padding=(18, 0, 0, 0))
+        left = ttk.Frame(panels, style="Card.TFrame", padding=(10, 8))
+        right = ttk.Frame(panels, style="Card.TFrame", padding=(16, 12))
         panels.add(left, weight=3)
         panels.add(right, weight=2)
         panels.bind("<Map>", lambda _: self.after_idle(
-            lambda: panels.sashpos(0, int(panels.winfo_width() * .57))), add="+")
-        selection_bar = ttk.Frame(left)
+            lambda: panels.sashpos(0, int(panels.winfo_width() * .59))), add="+")
+        selection_bar = ttk.Frame(left, style="Card.TFrame")
         selection_bar.pack(fill="x", pady=(0, 6))
         self.select_all_button = ttk.Button(selection_bar, text="全选", command=self.toggle_select_all)
         self.select_all_button.pack(side="left")
-        ttk.Checkbutton(selection_bar, text="单击多选", variable=self.click_multi).pack(
+        ttk.Checkbutton(selection_bar, text="单击多选", variable=self.click_multi, style="Card.TCheckbutton").pack(
             side="left", padx=8)
-        self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED)
+        self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED, style="Card.TLabel")
         self.selection_count.pack(side="left", padx=8)
-        self.purge_button = ttk.Button(selection_bar, text="永久删除所选", command=self.purge_selected)
+        self.purge_button = ttk.Button(selection_bar, text="永久删除所选", style="Danger.TButton", command=self.purge_selected)
         self.table = ttk.Treeview(left, columns=("date", "title", "kind", "tags"), show="headings",
+                                  displaycolumns=("title", "date", "kind", "tags"),
                                   selectmode="extended")
-        for key, title, width in [("date", "收藏时间", 145), ("title", "内容", 245),
-                                  ("kind", "类型", 78), ("tags", "标签", 100)]:
+        for key, title, width in [("date", "收藏日期", 105), ("title", "收藏标题", 290),
+                                  ("kind", "类型", 68), ("tags", "标签", 88)]:
             self.table.heading(key, text=title)
             self.table.column(key, width=width, minwidth=55, stretch=key in ("title", "tags"))
+        self.table.tag_configure("even", background=SURFACE)
+        self.table.tag_configure("odd", background="#F6F9F7")
         scroll = ttk.Scrollbar(left, orient="vertical", command=self.table.yview)
         horizontal = ttk.Scrollbar(left, orient="horizontal", command=self.table.xview)
         self.table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
@@ -183,33 +220,38 @@ class App(tk.Tk):
         self.table.bind("<Control-A>", self.select_all)
         self.table.bind("<Escape>", self.clear_selection)
         self.table.bind("<Button-1>", self.click_selection)
-        self.detail_title = ttk.Label(right, text="选择一条收藏", font=("Microsoft YaHei UI", 13, "bold"),
-                                      wraplength=430)
-        self.detail_title.pack(anchor="w", pady=(4, 7))
-        self.detail_meta = ttk.Label(right, foreground=MUTED, text="")
-        self.detail_meta.pack(anchor="w")
-        ttk.Label(right, text="原文链接").pack(anchor="w")
-        link_row = ttk.Frame(right)
-        link_row.pack(fill="x", pady=(2, 4))
-        ttk.Entry(link_row, textvariable=self.article_url, state="readonly").pack(side="left", fill="x", expand=True)
-        self.copy_link = ttk.Button(link_row, text="复制", command=self.copy_article_link, state="disabled")
-        self.copy_link.pack(side="left", padx=(6, 0))
-        self.link = ttk.Button(link_row, text="内置打开", command=self.open_link, state="disabled")
-        self.link.pack(side="left", padx=(6, 0))
-        self.external_link = ttk.Button(link_row, text="浏览器", command=self.open_external_link, state="disabled")
-        self.external_link.pack(side="left", padx=(6, 0))
-        self.body = tk.Text(right, height=3, wrap="word", bg="white", fg=INK, relief="flat",
-                            padx=12, pady=8, font=("Microsoft YaHei UI", 11), state="disabled")
-        self.body.pack(fill="both", expand=True, pady=6)
-        ttk.Label(right, text="我的标签（逗号分隔）").pack(anchor="w", pady=(8, 4))
-        self.tag_entry = ttk.Entry(right, textvariable=self.tags)
+        editor = ttk.Frame(right, style="Card.TFrame")
+        editor.pack(side="bottom", fill="x")
+        self.detail_title = ttk.Label(right, text="选择一条收藏", font=(FONT, 14, "bold"),
+                                      wraplength=400, style="Card.TLabel")
+        self.detail_title.pack(anchor="w", pady=(0, 5))
+        right.bind("<Configure>", lambda event: self.detail_title.configure(wraplength=max(160, event.width - 32)))
+        self.detail_meta = ttk.Label(right, foreground=MUTED, text="", style="Card.TLabel")
+        self.detail_meta.pack(anchor="w", pady=(0, 4))
+        ttk.Separator(right).pack(fill="x", pady=(0, 5))
+        ttk.Label(right, text="原文链接", foreground=MUTED, style="Card.TLabel").pack(anchor="w")
+        link_row = ttk.Frame(right, style="Card.TFrame")
+        link_row.pack(fill="x", pady=(3, 4))
+        ttk.Entry(link_row, textvariable=self.article_url, state="readonly", width=12).pack(side="left", fill="x", expand=True)
+        self.copy_link = ttk.Button(link_row, text="复制", width=4, style="Compact.TButton", command=self.copy_article_link, state="disabled")
+        self.copy_link.pack(side="left", padx=(4, 0))
+        self.link = ttk.Button(link_row, text="内置打开", width=7, style="Compact.Accent.TButton", command=self.open_link, state="disabled")
+        self.link.pack(side="left", padx=(4, 0))
+        self.external_link = ttk.Button(link_row, text="浏览器", width=6, style="Compact.TButton", command=self.open_external_link, state="disabled")
+        self.external_link.pack(side="left", padx=(4, 0))
+        self.body = tk.Text(right, height=2, wrap="word", bg="#F5F8F6", fg=INK, relief="flat",
+                            padx=12, pady=9, spacing1=3, spacing3=4, font=(FONT, 10), state="disabled")
+        self.body.pack(fill="both", expand=True, pady=(3, 6))
+        ttk.Label(editor, text="我的标签（逗号分隔）", foreground=MUTED, style="Card.TLabel").pack(anchor="w", pady=(3, 3))
+        self.tag_entry = ttk.Entry(editor, textvariable=self.tags)
         self.tag_entry.pack(fill="x")
-        ttk.Label(right, text="我的备注").pack(anchor="w", pady=(8, 4))
-        self.note = tk.Text(right, height=2, wrap="word", bg="white", fg=INK,
-                            relief="flat", padx=8, pady=8, font=("Microsoft YaHei UI", 10))
+        ttk.Label(editor, text="我的备注", foreground=MUTED, style="Card.TLabel").pack(anchor="w", pady=(5, 3))
+        self.note = tk.Text(editor, height=2, wrap="word", bg=SURFACE, fg=INK,
+                            relief="flat", highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+                            padx=8, pady=5, font=(FONT, 10))
         self.note.pack(fill="x")
-        self.save_button = ttk.Button(right, text="保存标签与备注", style="Accent.TButton", command=self.save)
-        self.save_button.pack(anchor="e", pady=6)
+        self.save_button = ttk.Button(editor, text="保存标签与备注", style="Accent.TButton", command=self.save)
+        self.save_button.pack(anchor="e", pady=(7, 0))
 
     def refresh(self):
         try:
@@ -231,15 +273,17 @@ class App(tk.Tk):
         old_selection = self.table.selection()
         old_focus = self.table.focus()
         self.table.delete(*self.table.get_children())
-        for row in rows:
+        for index, row in enumerate(rows):
             tags = row["tags"]
             if row["wechat_deleted"]:
                 tags = (tags + " " if tags else "") + "微信已删除"
             self.table.insert("", "end", iid=row["id"], values=(display_date(row), row["title"],
-                                                                row["kind"], tags))
+                                                                row["kind"], tags),
+                              tags=("odd" if index % 2 else "even",))
         self.count.config(text=f"{len(rows)} 条收藏")
         self.archive_button.config(text="恢复所选" if archived else "归档所选")
-        self.delete_button.config(text="恢复删除" if deleted else "删除所选")
+        self.delete_button.config(text="恢复删除" if deleted else "删除所选",
+                                  style="TButton" if deleted else "Danger.TButton")
         if deleted:
             total = self.library.trash_count()
             self.count.config(text=f"{len(rows)} / {total} 条收藏")
@@ -535,7 +579,9 @@ class App(tk.Tk):
             if variable is title:
                 field.focus_set()
         ttk.Label(panel, text="收藏内容").grid(row=4, column=0, sticky="nw", pady=6)
-        body = tk.Text(panel, height=6, width=44, wrap="word", font=("Microsoft YaHei UI", 10))
+        body = tk.Text(panel, height=6, width=44, wrap="word", font=(FONT, 10), bg=SURFACE, fg=INK,
+                       relief="flat", highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN,
+                       padx=9, pady=8)
         body.grid(row=4, column=1, sticky="ew", padx=(12, 0), pady=6)
         ttk.Label(panel, text="至少填写标题、链接或收藏内容中的一项。", foreground=MUTED).grid(
             row=5, column=1, sticky="w", pady=4)
