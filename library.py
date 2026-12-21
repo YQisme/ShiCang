@@ -79,6 +79,12 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
             if "wechat_tags" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_tags TEXT NOT NULL DEFAULT ''")
+                for row in self.db.execute("SELECT id,raw FROM favorites").fetchall():
+                    source = json.loads(row["raw"])
+                    names = source.get("wechat_tags")
+                    if isinstance(names, list):
+                        self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
+                                        (", ".join(name for name in names if isinstance(name, str)), row["id"]))
             self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
 
     def ingest(self, rows):
@@ -89,6 +95,12 @@ class Library:
             for record in records.values():
                 existing = self.db.execute(
                     "SELECT raw FROM favorites WHERE id=?", (record[0],)).fetchone()
+                source = json.loads(record[-1])
+                if existing and "wechat_tags" not in source:
+                    previous = json.loads(existing["raw"])
+                    if isinstance(previous.get("wechat_tags"), list):
+                        source["wechat_tags"] = previous["wechat_tags"]
+                        record = (*record[:-1], json.dumps(source, ensure_ascii=False, sort_keys=True))
                 if existing is None:
                     added += 1
                 elif existing["raw"] != record[-1]:
@@ -98,7 +110,6 @@ class Library:
                     title=excluded.title, body=excluded.body,
                     url=COALESCE(NULLIF(excluded.url,''),favorites.url),
                     saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0""", record)
-                source = json.loads(record[-1])
                 if "wechat_tags" in source:
                     self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
                                     (", ".join(source["wechat_tags"]), record[0]))

@@ -44,6 +44,23 @@ def display_date(row):
     return row["saved"]
 
 
+def collection_groups(row, mode):
+    if mode == "按收藏日期":
+        return (row["saved"][:7] if row["saved"] else None,)
+    if mode == "按类型":
+        return (row["kind"] or None,)
+    if mode == "按标签":
+        source = json.loads(row["raw"])
+        imported = source.get("wechat_tags")
+        if not isinstance(imported, list):
+            imported = (row["wechat_tags"] or "").split(", ")
+        custom = (row["tags"] or "").replace("，", ",").split(",")
+        labels = dict.fromkeys(tag.strip() for tag in (*imported, *custom)
+                              if isinstance(tag, str) and tag.strip())
+        return tuple(labels) or (None,)
+    return (None,)
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -59,6 +76,10 @@ class App(tk.Tk):
         self.library = Library(data_directory() / "favorites.sqlite3")
         self.current = None
         self.records = {}
+        self.item_records = {}
+        self.record_items = {}
+        self.group_items = {}
+        self.group_states = {}
         self.results = queue.Queue()
         self.database_path = None
         self.cipher_path = None
@@ -67,6 +88,7 @@ class App(tk.Tk):
         self.start = tk.StringVar()
         self.end = tk.StringVar()
         self.sort = tk.StringVar(value="从旧到新")
+        self.group_by = tk.StringVar(value="不分组")
         self.scope = tk.StringVar(value="全部收藏")
         self.auto_page = tk.BooleanVar(value=True)
         self.copy_links = tk.BooleanVar(value=True)
@@ -180,6 +202,16 @@ class App(tk.Tk):
         bar.pack(fill="x", pady=(0, 9))
         self.count = ttk.Label(bar, text="", font=(FONT, 12, "bold"), foreground=INK)
         self.count.pack(side="left", padx=(4, 0))
+        ttk.Label(bar, text="分组").pack(side="left", padx=(14, 4))
+        ttk.Combobox(bar, textvariable=self.group_by, state="readonly", width=10,
+                     values=("不分组", "按收藏日期", "按类型", "按标签")).pack(side="left")
+        self.expand_groups_button = ttk.Button(bar, text="展开全部", style="Compact.TButton",
+                                               command=lambda: self.set_groups_open(True))
+        self.expand_groups_button.pack(side="left", padx=(6, 3))
+        self.collapse_groups_button = ttk.Button(bar, text="折叠全部", style="Compact.TButton",
+                                                 command=lambda: self.set_groups_open(False))
+        self.collapse_groups_button.pack(side="left")
+        self.group_by.trace_add("write", lambda *_: self.refresh())
         self.archive_button = ttk.Button(bar, text="归档所选", command=self.archive)
         self.archive_button.pack(side="right")
         self.delete_button = ttk.Button(bar, text="删除所选", style="Danger.TButton", command=self.delete_selected)
@@ -211,8 +243,11 @@ class App(tk.Tk):
                                   ("kind", "类型", 68), ("tags", "标签", 88)]:
             self.table.heading(key, text=title)
             self.table.column(key, width=width, minwidth=55, stretch=key in ("title", "tags"))
+        self.table.heading("#0", text="分组 / 收藏标题")
+        self.table.column("#0", width=290, minwidth=100, stretch=True)
         self.table.tag_configure("even", background=SURFACE)
         self.table.tag_configure("odd", background="#F6F9F7")
+        self.table.tag_configure("group", background="#E6EEEA", foreground=GREEN, font=(FONT, 10, "bold"))
         scroll = ttk.Scrollbar(left, orient="vertical", command=self.table.yview)
         horizontal = ttk.Scrollbar(left, orient="horizontal", command=self.table.xview)
         self.table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
@@ -277,17 +312,49 @@ class App(tk.Tk):
         deleted = self.scope.get() == "回收站"
         rows = self.library.query(self.search.get(), "" if self.kind.get() == "全部类型" else self.kind.get(),
                                   start, end, self.sort.get() == "从旧到新", archived, deleted)
+        old_selection = self.selected_keys()
+        old_focus = self.item_records.get(self.table.focus())
         self.records = {row["id"]: row for row in rows}
-        old_selection = self.table.selection()
-        old_focus = self.table.focus()
+        for item, group in self.group_items.items():
+            if self.table.get_children(item):
+                self.group_states[group] = bool(self.table.item(item, "open"))
         self.table.delete(*self.table.get_children())
-        for index, row in enumerate(rows):
-            tags = ", ".join(part for part in (row["wechat_tags"], row["tags"]) if part)
-            if row["wechat_deleted"]:
-                tags = (tags + " " if tags else "") + "微信已删除"
-            self.table.insert("", "end", iid=row["id"], values=(display_date(row), row["title"],
-                                                                row["kind"], tags),
-                              tags=("odd" if index % 2 else "even",))
+        self.item_records.clear()
+        self.record_items.clear()
+        self.group_items.clear()
+        mode = self.group_by.get()
+        grouped = mode != "不分组"
+        self.table.configure(show="tree headings" if grouped else "headings",
+                             displaycolumns=("date", "kind", "tags") if grouped else ("title", "date", "kind", "tags"))
+        groups = {}
+        for row in rows:
+            for label in collection_groups(row, mode):
+                groups.setdefault(label, []).append(row)
+        if mode == "按标签" and (self.search.get() or self.kind.get() != "全部类型" or start or end):
+            # A temporary filter must not make existing label names disappear.
+            for row in self.library.query(archived=archived, deleted=deleted):
+                for label in collection_groups(row, mode):
+                    if label is not None:
+                        groups.setdefault(label, [])
+        labels = list(groups)
+        if mode in ("按类型", "按标签"):
+            labels.sort(key=lambda label: (label is None, (label or "").casefold()))
+        for group_index, label in enumerate(labels):
+            parent = ""
+            members = groups[label]
+            if grouped:
+                group = (mode, label)
+                parent = f"group:{group_index}"
+                fallback = {"按收藏日期": "未知日期", "按类型": "其他", "按标签": "无标签"}[mode]
+                initially_open = mode == "按标签" and label is not None and bool(members)
+                self.table.insert("", "end", iid=parent, text=f"{label or fallback}（{len(members)}）",
+                                  tags=("group",), open=self.group_states.get(group, initially_open))
+                self.group_items[parent] = group
+            for index, row in enumerate(members):
+                self.insert_collection(parent, row, index, group_index if grouped else None)
+        group_state = "normal" if self.group_items else "disabled"
+        self.expand_groups_button.config(state=group_state)
+        self.collapse_groups_button.config(state=group_state)
         self.count.config(text=f"{len(rows)} 条收藏")
         self.archive_button.config(text="恢复所选" if archived else "归档所选")
         self.delete_button.config(text="恢复删除" if deleted else "删除所选",
@@ -307,11 +374,32 @@ class App(tk.Tk):
             self.archive_button.pack(side="right")
         selected = [key for key in old_selection if key in self.records]
         if selected:
-            self.table.selection_set(selected)
+            self.table.selection_set([item for key in selected for item in self.record_items[key]])
             focused = old_focus if old_focus in selected else selected[0]
-            self.table.focus(focused)
-            self.table.see(focused)
+            item = self.record_items[focused][0]
+            self.table.focus(item)
+            self.table.see(item)
         self.select()
+
+    def insert_collection(self, parent, row, index, group_index):
+        key = row["id"]
+        item = key if group_index is None else f"collection:{group_index}:{key}"
+        tags = ", ".join(part for part in (row["wechat_tags"], row["tags"]) if part)
+        if row["wechat_deleted"]:
+            tags = (tags + " " if tags else "") + "微信已删除"
+        self.table.insert(parent, "end", iid=item, text=row["title"],
+                          values=(display_date(row), row["title"], row["kind"], tags),
+                          tags=("odd" if index % 2 else "even",))
+        self.item_records[item] = key
+        self.record_items.setdefault(key, []).append(item)
+
+    def selected_keys(self):
+        return tuple(dict.fromkeys(self.item_records[item] for item in self.table.selection()
+                                   if item in self.item_records))
+
+    def set_groups_open(self, expanded):
+        for item in self.group_items:
+            self.table.item(item, open=expanded)
 
     def clear(self):
         self.start.set("")
@@ -321,8 +409,8 @@ class App(tk.Tk):
         self.refresh()
 
     def select(self, _=None):
-        selected = self.table.selection()
-        row_count = len(self.table.get_children())
+        selected = self.selected_keys()
+        row_count = len(self.records)
         self.selection_count.config(text=f"已选 {len(selected)} 条")
         self.select_all_button.config(
             text="取消全选" if row_count and len(selected) == row_count else "全选",
@@ -333,7 +421,7 @@ class App(tk.Tk):
         self.purge_button.config(state="normal" if deleted and selected else "disabled")
         self.sync_delete_button.config(state="normal" if deleted and not self.sync_button.instate(["disabled"])
                                       and self.deletion_targets() else "disabled")
-        focused = self.table.focus()
+        focused = self.item_records.get(self.table.focus())
         self.current = focused if focused in selected else selected[0] if selected else None
         row = self.records.get(self.current)
         title = row["title"] if row else "选择一条收藏"
@@ -363,7 +451,7 @@ class App(tk.Tk):
         self.copy_link.config(state=link_state)
 
     def select_all(self, _=None):
-        self.table.selection_set(self.table.get_children())
+        self.table.selection_set(tuple(self.item_records))
         self.select()
         return "break"
 
@@ -373,22 +461,25 @@ class App(tk.Tk):
         return "break"
 
     def toggle_select_all(self):
-        if len(self.table.selection()) == len(self.table.get_children()):
+        if len(self.selected_keys()) == len(self.records):
             self.clear_selection()
         else:
             self.select_all()
 
     def click_selection(self, event):
+        if self.table.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        item = self.table.identify_row(event.y)
+        if item in self.group_items:
+            self.table.item(item, open=not self.table.item(item, "open"))
+            return "break"
         # Preserve the native Ctrl/Shift range-selection behavior.
         if not self.click_multi.get() or event.state & 0x0005:
             return
-        if self.table.identify_region(event.x, event.y) not in ("tree", "cell"):
-            return
-        key = self.table.identify_row(event.y)
-        if key:
+        if item in self.item_records:
             self.table.focus_set()
-            self.table.focus(key)
-            self.table.selection_toggle(key)
+            self.table.focus(item)
+            self.table.selection_toggle(item)
             self.select()
             return "break"
 
@@ -459,14 +550,14 @@ class App(tk.Tk):
             self.status.set("已复制原文链接")
 
     def archive(self):
-        keys = self.table.selection()
+        keys = self.selected_keys()
         if keys and self.scope.get() != "回收站":
             self.library.archive(keys, self.scope.get() != "已归档")
             self.refresh()
             self.status.set(f"已更新 {len(keys)} 条本地收藏的归档状态")
 
     def delete_selected(self, _=None):
-        keys = self.table.selection()
+        keys = self.selected_keys()
         if not keys:
             return
         restoring = self.scope.get() == "回收站"
@@ -499,7 +590,7 @@ class App(tk.Tk):
     def purge_selected(self):
         if self.scope.get() != "回收站":
             return
-        keys = self.table.selection()
+        keys = self.selected_keys()
         if not keys:
             return
         if not messagebox.askyesno(
@@ -514,7 +605,7 @@ class App(tk.Tk):
 
     def deletion_targets(self):
         targets = {}
-        for key in self.table.selection():
+        for key in self.selected_keys():
             row = self.records.get(key)
             if not row or not row["deleted"] or row["wechat_deleted"]:
                 continue
@@ -633,9 +724,10 @@ class App(tk.Tk):
         if key not in self.records:
             self.clear()
         if key in self.records:
-            self.table.selection_set(key)
-            self.table.focus(key)
-            self.table.see(key)
+            item = self.record_items[key][0]
+            self.table.selection_set(item)
+            self.table.focus(item)
+            self.table.see(item)
             self.select()
         self.status.set("已手动添加 1 条收藏")
         return key
