@@ -62,6 +62,19 @@ def normalize(row):
     return key, title or body[:80] or url or kind, body, url, date, kind, raw
 
 
+def wechat_deletion_target(row):
+    if not row['deleted'] or row['wechat_deleted'] or not row['title'].strip():
+        return None
+    source = json.loads(row['raw'])
+    identifier = source.get('id', '')
+    if not isinstance(identifier, str):
+        return None
+    if ((identifier.startswith(('wechat-ui:', 'wechat-db:')) and source.get('account'))
+            or (identifier.startswith('manual:') and source.get('title'))):
+        return {**source, 'title': row['title']}
+    return None
+
+
 class Library:
     def __init__(self, path):
         self.db = sqlite3.connect(path)

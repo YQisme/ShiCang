@@ -320,18 +320,27 @@ def row_click_points(rect, view):
     ]
 
 
-def matches_delete_prompt(prompt, expected_text):
-    """Match Weixin's quoted confirmation title to the selected row."""
-    match = re.fullmatch(
-        r'\s*(?:Delete\s*|(?:确定|是否)?删除\s*)["“](.*?)["”]\s*[?？]\s*',
+def delete_prompt_title(prompt):
+    match = re.search(
+        r'(?:^|\n)\s*(?:(?:Are you sure you want to\s+|Confirm\s+)?Delete\s*|'
+        r'(?:您确定要|你确定要|确定要|是否|确认|确定)?\s*删除\s*(?:收藏(?:内容|项)?\s*)?)'
+        r'["“「『‘\'](.*?)["”」』’\']\s*(?:吗)?\s*(?:[?？。.!！]|$)',
         prompt, re.IGNORECASE | re.DOTALL)
     if not match:
+        return None
+    return match.group(1)
+
+
+def matches_delete_prompt(prompt, expected_text):
+    """Match Weixin's quoted confirmation title to the selected row."""
+    title = delete_prompt_title(prompt)
+    if title is None:
         return False
 
     def compact(value):
         return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value)).casefold()
 
-    excerpt = compact(match.group(1))
+    excerpt = compact(title)
     expected = compact(expected_text)
     truncated = excerpt.endswith("...")
     if truncated:
@@ -345,8 +354,24 @@ def matches_delete_prompt(prompt, expected_text):
 def is_delete_warning(text):
     normalized = " ".join(text.casefold().split())
     return ("cannot be recovered after deletion" in normalized
+            or "cannot be undone" in normalized
+            or "cannot be restored after deletion" in normalized
             or "删除后无法恢复" in normalized
-            or "删除后不可恢复" in normalized)
+            or "删除后不可恢复" in normalized
+            or "删除后不能恢复" in normalized
+            or "删除后将无法恢复" in normalized)
+
+
+def matches_generic_delete_prompt(text):
+    normalized = " ".join(text.casefold().split())
+    english_types = [name.casefold() for name in PREFIXES if name.isascii()]
+    english_types.extend(('favorites', 'favourites', 'favorite item', 'favourite item', 'favorite', 'favourite', 'item', 'media', 'chat history'))
+    english = '|'.join(re.escape(name) for name in sorted(english_types, key=len, reverse=True))
+    chinese_types = [name for name in PREFIXES if not name.isascii()]
+    chinese_types.extend(('收藏内容', '收藏项', '收藏', '媒体', '聊天记录'))
+    chinese = '|'.join(re.escape(name) for name in sorted(chinese_types, key=len, reverse=True))
+    return bool(re.fullmatch(rf'(?:are you sure you want to )?delete(?: (?:this|the) (?:{english}))?[?!.]?', normalized)
+                or re.fullmatch(rf'(?:确定|确认|是否)?(?:要)?删除(?:(?:这条|该|此|此条|这个)?(?:{chinese}))?(?:吗)?[？?。]?', normalized))
 
 
 class ArticleLinks:
@@ -638,12 +663,12 @@ class ArticleLinks:
                 raise ValueError("无法唯一确认微信删除菜单。")
         return None
 
-    def delete_favorite(self, name, visible_names, title, account):
+    def delete_favorite(self, name, visible_names, title, account, require_confirmation=False):
         """Delete a uniquely matching visible title using the exact Delete menu command."""
         if not self._foreground() or matching_titles(visible_names(), title, account) != [name]:
             return False
         parsed = parse_item(name, account=account)
-        requires_title_confirmation = parsed["title"].strip() != title
+        requires_title_confirmation = require_confirmation or parsed["title"].strip() != title
         original_window = self.gui.GetForegroundWindow()
         condition = self.automation.CreateAndCondition(
             self.automation.CreateOrCondition(
@@ -699,11 +724,13 @@ class ArticleLinks:
                 or not self._click(((box.left + box.right) // 2, (box.top + box.bottom) // 2))):
             return False
         confirmation_clicked = False
+        confirmation_attempts = 0
+        next_confirmation = 0.0
         for _ in range(60):
             time.sleep(0.5)
             if not self._foreground():
                 return False
-            if not confirmation_clicked:
+            if confirmation_attempts < 3 and time.monotonic() >= next_confirmation:
                 try:
                     result = self.confirm_delete_dialog(title)
                 except Exception as exc:
@@ -711,7 +738,10 @@ class ArticleLinks:
                     continue
                 if result is False:
                     return False
-                confirmation_clicked = result is True
+                if result is True:
+                    confirmation_clicked = True
+                    confirmation_attempts += 1
+                    next_confirmation = time.monotonic() + 2.0
             if (self.gui.GetForegroundWindow() == original_window
                     and not self.favorites.CurrentIsOffscreen and name not in visible_names()):
                 if requires_title_confirmation and not confirmation_clicked:
@@ -720,10 +750,11 @@ class ArticleLinks:
                 time.sleep(0.25)
                 return (self.gui.GetForegroundWindow() == original_window
                         and not self.favorites.CurrentIsOffscreen and name not in visible_names())
+        LOG.warning("Weixin deletion did not complete after %d confirmation attempts", confirmation_attempts)
         return False
 
-    def confirm_delete_dialog(self, expected_text):
-        """Confirm only the native dialog belonging to the selected item."""
+    def find_delete_confirmation(self, expected_text):
+        """Locate a unique, visible deletion button without invoking it."""
         if not self._foreground():
             return False
         process = self.automation.CreatePropertyCondition(self.uia.UIA_ProcessIdPropertyId, self.pid)
@@ -738,44 +769,102 @@ class ArticleLinks:
                     self.automation.CreatePropertyCondition(self.uia.UIA_NamePropertyId, chinese)))
 
         cancel = self.root.FindAll(self.uia.TreeScope_Subtree, named_button("Cancel", "取消"))
-        delete_condition = named_button("Delete", "删除")
+        delete_condition = self.automation.CreateOrCondition(named_button("Delete", "删除"),
+                                                             named_button("Confirm Delete", "确认删除"))
+        ok_condition = self.automation.CreateOrCondition(named_button("OK", "确定"),
+                                                         named_button("Confirm", "确认"))
         text_condition = self.automation.CreateAndCondition(
             process, self.automation.CreatePropertyCondition(
                 self.uia.UIA_ControlTypePropertyId, self.uia.UIA_TextControlTypeId))
         walker = self.automation.ControlViewWalker
         candidates = []
+
+        def visible(element):
+            try:
+                rect = element.CurrentBoundingRectangle
+                return (not element.CurrentIsOffscreen and element.CurrentIsEnabled
+                        and rect.right > rect.left and rect.bottom > rect.top)
+            except Exception:
+                return False
+
+        def visible_buttons(group, condition):
+            items = group.FindAll(self.uia.TreeScope_Subtree, condition)
+            return [item for item in (items.GetElement(i) for i in range(items.Length)) if visible(item)]
+
         for index in range(cancel.Length):
-            group = walker.GetParentElement(cancel.GetElement(index))
+            cancel_button = cancel.GetElement(index)
+            if not visible(cancel_button):
+                continue
+            group = walker.GetParentElement(cancel_button)
             # The confirmed Weixin dialog has a button group nested inside
             # a group containing the quoted title and irreversible warning.
-            for _ in range(5):
+            for _ in range(10):
                 if not group or group.CurrentProcessId != self.pid:
                     break
-                texts = group.FindAllBuildCache(
-                    self.uia.TreeScope_Subtree, text_condition, self.menu_cache)
-                names = [texts.GetElement(i).CachedName or "" for i in range(texts.Length)]
-                if any(is_delete_warning(text) for text in names):
-                    buttons = group.FindAllBuildCache(
-                        self.uia.TreeScope_Subtree, delete_condition, self.menu_cache)
-                    if buttons.Length != 1 or not any(
-                            matches_delete_prompt(text, expected_text) for text in names):
-                        LOG.warning("Weixin deletion confirmation did not match the selected article")
+                texts = group.FindAll(self.uia.TreeScope_Subtree, text_condition)
+                names = [group.CurrentName or ""]
+                for text_index in range(texts.Length):
+                    text = texts.GetElement(text_index)
+                    if not text.CurrentIsOffscreen:
+                        names.append(text.CurrentName or "")
+                warning = any(is_delete_warning(text) for text in names)
+                title_match = any(matches_delete_prompt(text, expected_text) for text in names)
+                title_mismatch = any(delete_prompt_title(text) is not None for text in names) and not title_match
+                generic = warning and any(matches_generic_delete_prompt(text) for text in names)
+                buttons = visible_buttons(group, delete_condition)
+                if not buttons and title_match:
+                    buttons = visible_buttons(group, ok_condition)
+                if len(buttons) == 1 and len(visible_buttons(group, named_button("Cancel", "取消"))) == 1:
+                    if title_mismatch:
+                        LOG.warning("Weixin deletion confirmation did not match the selected title")
                         return False
-                    rect = buttons.GetElement(0).CachedBoundingRectangle
-                    if rect.right <= rect.left or rect.bottom <= rect.top:
-                        return False
-                    candidates.append(((rect.left + rect.right) // 2,
-                                       (rect.top + rect.bottom) // 2))
-                    break
+                    if title_match or generic:
+                        candidates.append(buttons[0])
+                        break
                 if group.CurrentControlType == self.uia.UIA_WindowControlTypeId:
                     break
                 group = walker.GetParentElement(group)
         if not candidates:
             return None
-        unique = set(candidates)
-        if len(unique) != 1:
+        chosen = candidates[0]
+        if any(not self.automation.CompareElements(chosen, candidate) for candidate in candidates[1:]):
             return False
-        return self._click(candidates[0])
+        if not self._foreground() or not visible(chosen):
+            return False
+        return chosen
+
+    def confirm_delete_dialog(self, expected_text):
+        """Confirm only the native dialog belonging to the selected item."""
+        chosen = self.find_delete_confirmation(expected_text)
+        if chosen is None or chosen is False:
+            return chosen
+        # Qt can advertise InvokePattern while leaving the confirmation open.
+        # Click the verified native button first and never rely solely on
+        # Invoke returning successfully as proof that anything was deleted.
+        rect = chosen.CurrentBoundingRectangle
+        points = [((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)]
+        try:
+            point, available = chosen.GetClickablePoint()
+            if available and (point.x, point.y) not in points:
+                points.insert(0, (point.x, point.y))
+        except Exception:
+            pass
+        for point in points:
+            if self._click(point, expected=chosen, strict=True):
+                LOG.info("Weixin delete confirmation physically clicked")
+                return True
+        if not self._foreground():
+            return False
+        try:
+            pattern = chosen.GetCurrentPattern(self.uia.UIA_InvokePatternId)
+            if pattern:
+                pattern.QueryInterface(self.uia.IUIAutomationInvokePattern).Invoke()
+                LOG.info("Weixin delete confirmation invoked")
+                return True
+        except Exception:
+            LOG.info("Weixin delete confirmation Invoke unavailable")
+        LOG.warning("Weixin delete confirmation could not be activated")
+        return None
 
     def _copy_at(self, point, item):
         before = self.clipboard.GetClipboardSequenceNumber()
@@ -924,15 +1013,25 @@ def scan_deletions(key, title, account, visible_names, actions, wheel, scroll, u
     return [], "部分收藏未找到或无法唯一匹配。"
 
 
-def search_deletions(targets, account, actions, visible_names, uia, progress=None, max_pages=3000):
+def search_deletions(targets, account, actions, visible_names, uia, progress=None, max_pages=3000,
+                     confirmed_account=None):
     if not account:
         raise ValueError("无法确认当前微信账号，已停止同步删除。")
+    database_accounts = {row.get('account') for row in targets.values()
+                         if str(row.get('id', '')).startswith('wechat-db:')}
+    if database_accounts:
+        if len(database_accounts) != 1 or None in database_accounts or '' in database_accounts:
+            raise ValueError('请一次只选择同一个微信数据库账号的收藏。')
+        if not confirmed_account or confirmed_account != account:
+            raise ValueError('当前微信账号与删除前确认的账号不一致，请重新确认。')
     groups = {}
     for key, raw in targets.items():
         title = (raw.get("title") or "").strip()
         source_id = raw.get("id", "")
         manual = isinstance(source_id, str) and source_id.startswith("manual:")
-        if title and (manual or raw.get("account") == account):
+        database_source = isinstance(source_id, str) and source_id.startswith('wechat-db:')
+        window_source = isinstance(source_id, str) and source_id.startswith('wechat-ui:')
+        if title and (manual or (window_source and raw.get("account") == account) or database_source):
             groups.setdefault(title, []).append(key)
     if not groups:
         raise ValueError("没有与当前微信账号匹配且标题可确认的收藏。")
@@ -979,12 +1078,20 @@ def search_deletions(targets, account, actions, visible_names, uia, progress=Non
     return deleted, "" if len(deleted) == len(targets) else "部分收藏未找到或无法唯一匹配，或账号、标题不符合要求。"
 
 
-def delete_wechat_favorites(targets, progress=None):
-    return capture_favorites(progress, links=False, deletion_targets=targets)
+def delete_wechat_favorites(targets, progress=None, confirmed_account=None):
+    return capture_favorites(progress, links=False, deletion_targets=targets,
+                             confirmed_account=confirmed_account)
+
+
+def current_wechat_account():
+    account = capture_favorites(automatic=False, links=False, account_only=True)
+    if not account:
+        raise ValueError('无法读取当前微信账号，请打开微信收藏页面后重试。')
+    return account
 
 
 def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
-                      known_urls=None, deletion_targets=None):
+                      known_urls=None, deletion_targets=None, confirmed_account=None, account_only=False):
     """Read only the Favorites pane. Returns (records, full_list_reached)."""
     try:
         import comtypes
@@ -1021,13 +1128,16 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
 
         # Ascertain the account label if the navigation tree exposes it.
         account = ""
-        main = root.FindFirst(uia.TreeScope_Subtree, automation.CreatePropertyCondition(
-            uia.UIA_AutomationIdPropertyId, "MainView.main_tabbar"))
+        main = root.FindFirst(uia.TreeScope_Subtree, automation.CreateAndCondition(
+            automation.CreatePropertyCondition(uia.UIA_AutomationIdPropertyId, "MainView.main_tabbar"),
+            automation.CreatePropertyCondition(uia.UIA_ProcessIdPropertyId, favorites.CurrentProcessId)))
         if main:
             buttons = main.FindAll(uia.TreeScope_Children, automation.CreatePropertyCondition(
                 uia.UIA_ControlTypePropertyId, uia.UIA_ButtonControlTypeId))
             if buttons.Length:
                 account = buttons.GetElement(0).CurrentName or ""
+        if account_only:
+            return account
         item_condition = automation.CreatePropertyCondition(
             uia.UIA_ControlTypePropertyId, uia.UIA_ListItemControlTypeId)
         try:
@@ -1063,7 +1173,7 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
             if not article_links:
                 raise ValueError("无法初始化微信收藏操作。")
             return search_deletions(deletion_targets, account, article_links, visible_names,
-                                    uia, progress, max_pages)
+                                    uia, progress, max_pages, confirmed_account)
 
         failed_links = {}
 

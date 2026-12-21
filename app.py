@@ -15,9 +15,9 @@ from urllib.parse import urlsplit
 import uuid
 import webbrowser
 
-from library import Library, normalize
+from library import Library, normalize, wechat_deletion_target
 from article_reader import WEBVIEW2_DOWNLOAD, webview2_available
-from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
+from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 from wechat_db import capture_database, database_candidates, cipher_candidates
 
 
@@ -664,15 +664,8 @@ class App(tk.Tk):
         targets = {}
         for key in self.selected_keys():
             row = self.records.get(key)
-            if not row or not row["deleted"] or row["wechat_deleted"]:
-                continue
-            source = json.loads(row["raw"])
-            source_id = source.get("id", "")
-            if not isinstance(source_id, str) or not row["title"].strip():
-                continue
-            if ((source_id.startswith("wechat-ui:") and source.get("account"))
-                    or (source_id.startswith("manual:") and source.get("title"))):
-                targets[key] = {**source, "title": row["title"]}
+            if row and (target := wechat_deletion_target(row)):
+                targets[key] = target
         return targets
 
     def sync_delete(self):
@@ -681,11 +674,24 @@ class App(tk.Tk):
         targets = self.deletion_targets()
         if not targets:
             return
+        database_accounts = sorted({row['account'] for row in targets.values() if row['id'].startswith('wechat-db:')})
+        confirmed_account = None
+        if database_accounts:
+            if len(database_accounts) != 1:
+                self.status.set('请一次只选择同一个微信数据库账号的收藏。')
+                return
+            try:
+                confirmed_account = current_wechat_account()
+            except Exception as exc:
+                self.status.set(str(exc))
+                return
+        account_notice = (f"\n数据库来源：{database_accounts[0]}\n当前微信账号：{confirmed_account}\n请确认两者一致。"
+                          if database_accounts else "")
         if not messagebox.askyesno(
                 "同步删除微信收藏",
                 f"确定按标题搜索并从微信原始收藏中删除选中的 {len(targets)} 条收藏？\n"
                 "这会永久删除微信收藏。工具会核对并自动点击微信确认框中的删除按钮。"
-                "手动添加的收藏将在当前登录的微信账号中按标题匹配。",
+                "手动添加的收藏将在当前登录的微信账号中按标题匹配。" + account_notice,
                 parent=self):
             return
         self.sync_button.config(state="disabled")
@@ -699,7 +705,8 @@ class App(tk.Tk):
         def worker():
             try:
                 deleted, reason = delete_wechat_favorites(
-                    targets, lambda count: self.results.put(("delete_progress", count)))
+                    targets, lambda count: self.results.put(("delete_progress", count)),
+                    confirmed_account=confirmed_account)
                 self.results.put(("delete_result", (deleted, len(targets), reason)))
             except Exception as exc:
                 self.results.put(("delete_result", ([], len(targets), str(exc))))

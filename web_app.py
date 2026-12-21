@@ -12,9 +12,9 @@ import uuid
 import webbrowser
 
 from article_reader import article_url, webview2_available, WEBVIEW2_DOWNLOAD
-from library import Library, normalize
+from library import Library, normalize, wechat_deletion_target
 from wechat_db import capture_database, database_candidates, cipher_candidates
-from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
+from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 
 
 class DesktopAPI:
@@ -45,12 +45,7 @@ class DesktopAPI:
 
     @staticmethod
     def _delete_target(row):
-        source = json.loads(row['raw'])
-        identifier = source.get('id', '')
-        if row['deleted'] and not row['wechat_deleted'] and row['title'].strip() and isinstance(identifier, str):
-            if (identifier.startswith('wechat-ui:') and source.get('account')) or (identifier.startswith('manual:') and source.get('title')):
-                return {**source, 'title': row['title']}
-        return None
+        return wechat_deletion_target(row)
 
     def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True):
         for value in (start, end):
@@ -63,8 +58,12 @@ class DesktopAPI:
             rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, archived, deleted)
             scope_rows = library.query(archived=archived, deleted=deleted) if keyword or kind not in ('', '全部类型') or start or end else rows
             labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
-            items = [{**{key: row[key] for key in ('id', 'title', 'saved', 'kind', 'url', 'wechat_deleted')},
-                      'labels': self._tags(row), 'can_delete_wechat': bool(self._delete_target(row))} for row in rows]
+            items = []
+            for row in rows:
+                target = self._delete_target(row)
+                items.append({**{key: row[key] for key in ('id', 'title', 'saved', 'kind', 'url', 'wechat_deleted')},
+                              'labels': self._tags(row), 'can_delete_wechat': bool(target),
+                              'delete_account': target['account'] if target and target['id'].startswith('wechat-db:') else ''})
             counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
                       for name, condition in [('全部收藏', 'deleted=0 AND archived=0'), ('已归档', 'deleted=0 AND archived=1'), ('回收站', 'deleted=1')]}
             return {'items': items, 'kinds': library.kinds(), 'labels': labels, 'counts': counts}
@@ -205,7 +204,10 @@ class DesktopAPI:
             return f'窗口同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条{suffix}。'
         return self._start(operation, foreground=automatic or links)
 
-    def sync_delete(self, keys):
+    def current_wechat_account(self):
+        return current_wechat_account()
+
+    def sync_delete(self, keys, confirmed_account=None):
         with self._library() as library:
             records = {row['id']: row for row in library.query(deleted=True)}
             targets = {key: target for key in dict.fromkeys(keys) if key in records and (target := self._delete_target(records[key]))}
@@ -213,7 +215,8 @@ class DesktopAPI:
             raise ValueError('没有可以同步删除的微信收藏。')
 
         def operation():
-            removed, reason = delete_wechat_favorites(targets, lambda n: self._message(f'已确认删除微信收藏 {n} 条…'))
+            removed, reason = delete_wechat_favorites(targets, lambda n: self._message(f'已确认删除微信收藏 {n} 条…'),
+                                                      confirmed_account=confirmed_account)
             with self._library() as library:
                 library.mark_wechat_deleted(removed)
             return f'已确认删除微信收藏 {len(removed)}/{len(targets)} 条。' + (reason or '')

@@ -101,7 +101,16 @@ function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-them
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
 function keyboard(event){ if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
 function deleteSelected(){if(scope.value==='回收站')action('set_deleted',[[...picked.value],false],'已恢复收藏');else confirmAction('移入回收站',`将选中的 ${picked.value.size} 条收藏移入本地回收站？`,'set_deleted',[[...picked.value],true],'已移入回收站')}
-function startWechatDelete(){dialog.value={type:'confirm',title:'同步删除微信收藏',text:'此操作会永久删除微信中的原始收藏。仅支持符合条件的微信窗口来源或手动添加的收藏。',run:()=>sync('sync_delete',[[...picked.value]])}}
+async function startWechatDelete(){
+  const targets=rows.value.filter(row=>picked.value.has(row.id)&&row.can_delete_wechat)
+  const accounts=[...new Set(targets.map(row=>row.delete_account).filter(Boolean))]
+  if(accounts.length>1){status.value='请一次只选择同一个微信数据库账号的收藏。';return}
+  try {
+    const currentAccount=accounts.length?await invoke('current_wechat_account'):null
+    const notice=accounts.length?` 数据库来源：${accounts[0]}。当前微信账号：${currentAccount}。请确认两者属于同一个账号。`:''
+    dialog.value={type:'confirm',title:'同步删除微信收藏',text:`此操作会永久删除微信中的 ${targets.length} 条符合条件的原始收藏。${notice} 请先打开微信收藏页面。`,run:()=>sync('sync_delete',[targets.map(row=>row.id),currentAccount])}
+  } catch(err) { error(err) }
+}
 async function connect(){if(ready.value||!api())return;ready.value=true;status.value='本地收藏库已就绪';await reload();await poll();pollTimer=setInterval(poll,600)}
 watch([search,kind,ascending],()=>{clearTimeout(searchTimer);searchTimer=setTimeout(reload,180)})
 watch(groupBy,()=>{flatLimit.value=160})
