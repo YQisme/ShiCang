@@ -98,6 +98,10 @@ class Library:
                     if isinstance(names, list):
                         self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
                                         (", ".join(name for name in names if isinstance(name, str)), row["id"]))
+            # Archive views were removed. Restore legacy archived records to
+            # the main collection, keeping all other fields and trash state.
+            if "archived" in columns:
+                self.db.execute("UPDATE favorites SET archived=0 WHERE archived<>0")
             self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
 
     def ingest(self, rows):
@@ -137,12 +141,8 @@ class Library:
                 urls[(source.get("account", ""), source_id)] = row["url"]
         return urls
 
-    def query(self, keyword="", kind="", start="", end="", ascending=False, archived=False,
-              deleted=False):
+    def query(self, keyword="", kind="", start="", end="", ascending=False, deleted=False):
         conditions, args = ["deleted=?"], [int(deleted)]
-        if not deleted:
-            conditions.append("archived=?")
-            args.append(int(archived))
         if keyword:
             conditions.append("(instr(lower(title || ' ' || body || ' ' || tags || ' ' || wechat_tags || ' ' || note || ' ' || url), lower(?)) > 0)")
             args.append(keyword)
@@ -165,11 +165,6 @@ class Library:
     def edit(self, key, tags, note):
         with self.db:
             self.db.execute("UPDATE favorites SET tags=?,note=? WHERE id=?", (tags, note, key))
-
-    def archive(self, keys, archived):
-        with self.db:
-            self.db.executemany("UPDATE favorites SET archived=? WHERE id=?",
-                                [(int(archived), key) for key in keys])
 
     def set_deleted(self, keys, deleted):
         with self.db:

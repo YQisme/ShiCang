@@ -53,10 +53,10 @@ class DesktopAPI:
                 raise ValueError('请输入有效日期。')
         if start and end and start > end:
             raise ValueError('开始日期不能晚于结束日期。')
-        archived, deleted = scope == '已归档', scope == '回收站'
+        deleted = scope == '回收站'
         with self._library() as library:
-            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, archived, deleted)
-            scope_rows = library.query(archived=archived, deleted=deleted) if keyword or kind not in ('', '全部类型') or start or end else rows
+            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted)
+            scope_rows = library.query(deleted=deleted) if keyword or kind not in ('', '全部类型') or start or end else rows
             labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
             items = []
             for row in rows:
@@ -65,7 +65,7 @@ class DesktopAPI:
                               'labels': self._tags(row), 'can_delete_wechat': bool(target),
                               'delete_account': target['account'] if target and target['id'].startswith('wechat-db:') else ''})
             counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
-                      for name, condition in [('全部收藏', 'deleted=0 AND archived=0'), ('已归档', 'deleted=0 AND archived=1'), ('回收站', 'deleted=1')]}
+                      for name, condition in [('全部收藏', 'deleted=0'), ('回收站', 'deleted=1')]}
             return {'items': items, 'kinds': library.kinds(), 'labels': labels, 'counts': counts}
 
     def get_item(self, key):
@@ -91,10 +91,6 @@ class DesktopAPI:
         with self._library() as library:
             library.ingest([row])
         return normalize(row)[0]
-
-    def archive(self, keys, archived):
-        with self._library() as library:
-            library.archive(list(dict.fromkeys(keys)), archived)
 
     def set_deleted(self, keys, deleted):
         with self._library() as library:

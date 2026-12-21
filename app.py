@@ -168,7 +168,7 @@ class App(tk.Tk):
                   style="Rail.TLabel").pack(anchor="w")
         ttk.Label(rail, text="收藏库", foreground=MUTED, font=(FONT, 9, "bold"),
                   style="Rail.TLabel").pack(anchor="w", padx=10, pady=(0, 8))
-        for scope in ("全部收藏", "已归档", "回收站"):
+        for scope in ("全部收藏", "回收站"):
             ttk.Radiobutton(rail, text=scope, value=scope, variable=self.scope,
                             style="Scope.TRadiobutton").pack(fill="x", pady=(0, 5))
         self.scope.trace_add("write", lambda *_: self.refresh())
@@ -246,8 +246,6 @@ class App(tk.Tk):
         ttk.Checkbutton(selection_bar, text="单击多选", variable=self.click_multi).pack(side="left", padx=8)
         self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED)
         self.selection_count.pack(side="left", padx=(0, 8))
-        self.archive_button = ttk.Button(selection_bar, text="归档所选", style="Compact.TButton", command=self.archive)
-        self.archive_button.pack(side="right")
         self.delete_button = ttk.Button(selection_bar, text="删除所选", style="Danger.TButton", command=self.delete_selected)
         self.delete_button.pack(side="right", padx=(0, 6))
         self.empty_trash_button = ttk.Button(selection_bar, text="清空回收站", style="Danger.TButton", command=self.empty_trash)
@@ -361,10 +359,9 @@ class App(tk.Tk):
             self.status.set("请输入有效的日期范围，格式 YYYY-MM-DD。")
             return
         self.kind_picker["values"] = ["全部类型"] + self.library.kinds()
-        archived = self.scope.get() == "已归档"
         deleted = self.scope.get() == "回收站"
         rows = self.library.query(self.search.get(), "" if self.kind.get() == "全部类型" else self.kind.get(),
-                                  start, end, self.sort.get() == "从旧到新", archived, deleted)
+                                  start, end, self.sort.get() == "从旧到新", deleted)
         old_selection = self.selected_keys()
         old_focus = self.item_records.get(self.table.focus())
         self.records = {row["id"]: row for row in rows}
@@ -385,7 +382,7 @@ class App(tk.Tk):
                 groups.setdefault(label, []).append(row)
         if mode == "按标签" and (self.search.get() or self.kind.get() != "全部类型" or start or end):
             # A temporary filter must not make existing label names disappear.
-            for row in self.library.query(archived=archived, deleted=deleted):
+            for row in self.library.query(deleted=deleted):
                 for label in collection_groups(row, mode):
                     if label is not None:
                         groups.setdefault(label, [])
@@ -409,13 +406,11 @@ class App(tk.Tk):
         self.expand_groups_button.config(state=group_state)
         self.collapse_groups_button.config(state=group_state)
         self.count.config(text=f"{len(rows)} 条收藏")
-        self.archive_button.config(text="恢复所选" if archived else "归档所选")
         self.delete_button.config(text="恢复删除" if deleted else "删除所选",
                                   style="TButton" if deleted else "Danger.TButton")
         if deleted:
             total = self.library.trash_count()
             self.count.config(text=f"{len(rows)} / {total} 条收藏")
-            self.archive_button.pack_forget()
             self.empty_trash_button.pack(side="right", padx=(0, 8))
             self.sync_delete_button.pack(side="right", padx=(0, 8))
             self.purge_button.pack(side="right", padx=(8, 0))
@@ -424,7 +419,6 @@ class App(tk.Tk):
             self.empty_trash_button.pack_forget()
             self.sync_delete_button.pack_forget()
             self.purge_button.pack_forget()
-            self.archive_button.pack(side="right")
         selected = [key for key in old_selection if key in self.records]
         if selected:
             self.table.selection_set([item for key in selected for item in self.record_items[key]])
@@ -469,7 +463,6 @@ class App(tk.Tk):
             text="取消全选" if row_count and len(selected) == row_count else "全选",
             state="normal" if row_count else "disabled")
         deleted = self.scope.get() == "回收站"
-        self.archive_button.config(state="normal" if selected and not deleted else "disabled")
         self.delete_button.config(state="normal" if selected else "disabled")
         self.purge_button.config(state="normal" if deleted and selected else "disabled")
         self.sync_delete_button.config(state="normal" if deleted and not self.sync_button.instate(["disabled"])
@@ -605,13 +598,6 @@ class App(tk.Tk):
             self.clipboard_clear()
             self.clipboard_append(url)
             self.status.set("已复制原文链接")
-
-    def archive(self):
-        keys = self.selected_keys()
-        if keys and self.scope.get() != "回收站":
-            self.library.archive(keys, self.scope.get() != "已归档")
-            self.refresh()
-            self.status.set(f"已更新 {len(keys)} 条本地收藏的归档状态")
 
     def delete_selected(self, _=None):
         keys = self.selected_keys()
