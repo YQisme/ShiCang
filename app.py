@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 import uuid
 import webbrowser
@@ -18,6 +18,7 @@ import webbrowser
 from library import Library, normalize
 from article_reader import WEBVIEW2_DOWNLOAD, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites
+from wechat_db import capture_database, database_candidates, cipher_candidates
 
 
 ROOT = Path(__file__).resolve().parent
@@ -59,6 +60,8 @@ class App(tk.Tk):
         self.current = None
         self.records = {}
         self.results = queue.Queue()
+        self.database_path = None
+        self.cipher_path = None
         self.search = tk.StringVar()
         self.kind = tk.StringVar(value="全部类型")
         self.start = tk.StringVar()
@@ -129,8 +132,10 @@ class App(tk.Tk):
         tk.Label(brand, text="拾藏", font=(FONT, 20, "bold"), fg=SURFACE, bg=INK).pack(anchor="w")
         tk.Label(brand, text="微信收藏管理", fg="#B9D2C7", bg=INK,
                  font=(FONT, 9)).pack(anchor="w")
-        self.sync_button = ttk.Button(header, text="同步微信收藏", style="Accent.TButton", command=self.sync)
-        self.sync_button.pack(side="right")
+        self.db_sync_button = ttk.Button(header, text="后台同步", style="Accent.TButton", command=self.sync_database)
+        self.db_sync_button.pack(side="right")
+        self.sync_button = ttk.Button(header, text="界面同步", command=self.sync)
+        self.sync_button.pack(side="right", padx=(0, 8))
         ttk.Button(header, text="手动添加", command=self.manual_add_dialog).pack(side="right", padx=(0, 10))
 
         filters = ttk.Frame(self, padding=(20, 14, 20, 10))
@@ -323,7 +328,8 @@ class App(tk.Tk):
         self.archive_button.config(state="normal" if selected and not deleted else "disabled")
         self.delete_button.config(state="normal" if selected else "disabled")
         self.purge_button.config(state="normal" if deleted and selected else "disabled")
-        self.sync_delete_button.config(state="normal" if deleted and self.deletion_targets() else "disabled")
+        self.sync_delete_button.config(state="normal" if deleted and not self.sync_button.instate(["disabled"])
+                                      and self.deletion_targets() else "disabled")
         focused = self.table.focus()
         self.current = focused if focused in selected else selected[0] if selected else None
         row = self.records.get(self.current)
@@ -531,6 +537,7 @@ class App(tk.Tk):
                 parent=self):
             return
         self.sync_button.config(state="disabled")
+        self.db_sync_button.config(state="disabled")
         self.sync_delete_button.config(state="disabled")
         self.status.set("正在按标题搜索微信中的对应收藏…")
         activate_weixin()
@@ -636,6 +643,8 @@ class App(tk.Tk):
         copy_links = self.copy_links.get()
         known_urls = self.library.known_article_urls() if copy_links else {}
         self.sync_button.config(state="disabled")
+        self.db_sync_button.config(state="disabled")
+        self.sync_delete_button.config(state="disabled")
         self.status.set("正在读取微信收藏，请稍候…")
         if auto_page or copy_links:
             # The Weixin Qt viewport must be unobstructed for wheel navigation.
@@ -658,6 +667,50 @@ class App(tk.Tk):
         self.after(350, launch)
         self.after(200, self.poll)
 
+    def sync_database(self):
+        if self.sync_button.instate(["disabled"]):
+            return
+        candidates = database_candidates() if not self.database_path else []
+        initial = self.database_path or (candidates[0] if candidates else None)
+        selected = filedialog.askopenfilename(parent=self, title="选择微信收藏数据库 favorite.db",
+                                               initialdir=str(initial.parent) if initial else str(Path.home()),
+                                               initialfile="favorite.db", filetypes=[("微信收藏数据库", "favorite.db")])
+        if not selected:
+            return
+        self.database_path = Path(selected)
+        if not self.cipher_path or not self.cipher_path.is_file():
+            choices = cipher_candidates()
+            if choices:
+                self.cipher_path = choices[0]
+            else:
+                selected = filedialog.askopenfilename(parent=self, title="选择 DB Browser for SQLCipher 的 sqlcipher.dll",
+                                                       filetypes=[("SQLCipher", "sqlcipher.dll")])
+                if not selected:
+                    self.status.set("后台同步需要安装 DB Browser for SQLCipher 并选择 sqlcipher.dll。")
+                    return
+                self.cipher_path = Path(selected)
+        self.sync_button.config(state="disabled")
+        self.db_sync_button.config(state="disabled")
+        self.sync_delete_button.config(state="disabled")
+        self.status.set("正在后台验证收藏库并读取数据…")
+        database, cipher = self.database_path, self.cipher_path
+
+        def worker():
+            try:
+                records = capture_database(database, cipher, lambda count: self.results.put(("db_progress", count)))
+                library = Library(data_directory() / "favorites.sqlite3")
+                try:
+                    totals = library.ingest(records)
+                finally:
+                    library.db.close()
+                links = sum(bool(row.get("url")) for row in records)
+                self.results.put(("db_result", (totals, links, None)))
+            except Exception as exc:
+                self.results.put(("db_result", (None, 0, str(exc))))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(200, self.poll)
+
     def poll(self):
         try:
             success, result = self.results.get_nowait()
@@ -668,6 +721,32 @@ class App(tk.Tk):
             self.status.set(f"正在读取微信收藏，已获取 {result} 条…")
             self.after(0, self.poll)
             return
+        if success == "db_progress":
+            self.status.set(f"正在后台读取微信收藏，已获取 {result} 条…")
+            self.after(0, self.poll)
+            return
+        if success == "db_result":
+            totals, links, error = result
+            self.sync_button.config(state="normal")
+            self.db_sync_button.config(state="normal")
+            self.sync_delete_button.config(state="normal" if self.scope.get() == "回收站"
+                                          and self.deletion_targets() else "disabled")
+            if error:
+                self.status.set(f"后台同步失败：{error}")
+                return
+            try:
+                current = self.records.get(self.current)
+                editing = current and (self.tags.get() != current["tags"] or
+                                       self.note.get("1.0", "end-1c") != current["note"])
+                added, updated, total = totals
+                if not editing:
+                    self.refresh()
+                self.status.set(f"后台同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条。")
+                if editing:
+                    self.status.set(self.status.get() + " 保存备注或重新筛选后刷新列表。")
+            except Exception as exc:
+                self.status.set(f"后台同步保存失败：{exc}")
+            return
         if success == "delete_progress":
             self.status.set(f"已确认删除微信收藏 {result} 条…")
             self.after(0, self.poll)
@@ -676,6 +755,7 @@ class App(tk.Tk):
             deleted, total, reason = result
             self.library.mark_wechat_deleted(deleted)
             self.sync_button.config(state="normal")
+            self.db_sync_button.config(state="normal")
             self.deiconify()
             self.lift()
             self.refresh()
@@ -684,6 +764,7 @@ class App(tk.Tk):
                 messagebox.showwarning("同步删除结果", self.status.get() + "\n" + reason)
             return
         self.sync_button.config(state="normal")
+        self.db_sync_button.config(state="normal")
         self.deiconify()
         self.lift()
         try:
