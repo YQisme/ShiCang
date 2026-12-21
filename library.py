@@ -141,8 +141,11 @@ class Library:
                 urls[(source.get("account", ""), source_id)] = row["url"]
         return urls
 
-    def query(self, keyword="", kind="", start="", end="", ascending=False, deleted=False):
+    def query(self, keyword="", kind="", start="", end="", ascending=False, deleted=False,
+              wechat_deleted_only=False):
         conditions, args = ["deleted=?"], [int(deleted)]
+        if deleted and wechat_deleted_only:
+            conditions.append("wechat_deleted=1")
         if keyword:
             conditions.append("(instr(lower(title || ' ' || body || ' ' || tags || ' ' || wechat_tags || ' ' || note || ' ' || url), lower(?)) > 0)")
             args.append(keyword)
@@ -178,10 +181,6 @@ class Library:
         with self.db:
             self.db.executemany("UPDATE favorites SET wechat_deleted=1 WHERE id=? AND deleted=1",
                                 [(key,) for key in keys])
-
-    def empty_trash(self):
-        with self.db:
-            return self.db.execute("DELETE FROM favorites WHERE deleted=1").rowcount
 
     def purge_trash(self, keys):
         with self.db:

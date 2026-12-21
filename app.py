@@ -94,7 +94,7 @@ class App(tk.Tk):
         self.scope = tk.StringVar(value="全部收藏")
         self.auto_page = tk.BooleanVar(value=True)
         self.copy_links = tk.BooleanVar(value=True)
-        self.click_multi = tk.BooleanVar(value=False)
+        self.wechat_deleted_only = tk.BooleanVar(value=False)
         self.tags = tk.StringVar()
         self.article_url = tk.StringVar()
         self.status = tk.StringVar(value="本地收藏库已就绪")
@@ -243,14 +243,14 @@ class App(tk.Tk):
         selection_bar.pack(fill="x", pady=(0, 8))
         self.select_all_button = ttk.Button(selection_bar, text="全选", style="Compact.TButton", command=self.toggle_select_all)
         self.select_all_button.pack(side="left")
-        ttk.Checkbutton(selection_bar, text="单击多选", variable=self.click_multi).pack(side="left", padx=8)
+        self.deleted_filter_button = ttk.Checkbutton(selection_bar, text="微信已删除", variable=self.wechat_deleted_only,
+                                                     command=self.refresh)
         self.selection_count = ttk.Label(selection_bar, text="已选 0 条", foreground=MUTED)
         self.selection_count.pack(side="left", padx=(0, 8))
         self.delete_button = ttk.Button(selection_bar, text="删除所选", style="Danger.TButton", command=self.delete_selected)
         self.delete_button.pack(side="right", padx=(0, 6))
-        self.empty_trash_button = ttk.Button(selection_bar, text="清空回收站", style="Danger.TButton", command=self.empty_trash)
         self.sync_delete_button = ttk.Button(selection_bar, text="同步删除微信收藏", style="Danger.TButton", command=self.sync_delete)
-        self.purge_button = ttk.Button(selection_bar, text="永久删除所选", style="Danger.TButton", command=self.purge_selected)
+        self.purge_button = ttk.Button(selection_bar, text="清除所选", style="Danger.TButton", command=self.purge_selected)
 
         panels = ttk.Panedwindow(main, orient="horizontal")
         panels.pack(fill="both", expand=True)
@@ -361,7 +361,7 @@ class App(tk.Tk):
         self.kind_picker["values"] = ["全部类型"] + self.library.kinds()
         deleted = self.scope.get() == "回收站"
         rows = self.library.query(self.search.get(), "" if self.kind.get() == "全部类型" else self.kind.get(),
-                                  start, end, self.sort.get() == "从旧到新", deleted)
+                                  start, end, self.sort.get() == "从旧到新", deleted, self.wechat_deleted_only.get())
         old_selection = self.selected_keys()
         old_focus = self.item_records.get(self.table.focus())
         self.records = {row["id"]: row for row in rows}
@@ -382,7 +382,7 @@ class App(tk.Tk):
                 groups.setdefault(label, []).append(row)
         if mode == "按标签" and (self.search.get() or self.kind.get() != "全部类型" or start or end):
             # A temporary filter must not make existing label names disappear.
-            for row in self.library.query(deleted=deleted):
+            for row in self.library.query(deleted=deleted, wechat_deleted_only=self.wechat_deleted_only.get()):
                 for label in collection_groups(row, mode):
                     if label is not None:
                         groups.setdefault(label, [])
@@ -406,17 +406,16 @@ class App(tk.Tk):
         self.expand_groups_button.config(state=group_state)
         self.collapse_groups_button.config(state=group_state)
         self.count.config(text=f"{len(rows)} 条收藏")
-        self.delete_button.config(text="恢复删除" if deleted else "删除所选",
+        self.delete_button.config(text="恢复收藏" if deleted else "删除所选",
                                   style="TButton" if deleted else "Danger.TButton")
         if deleted:
             total = self.library.trash_count()
             self.count.config(text=f"{len(rows)} / {total} 条收藏")
-            self.empty_trash_button.pack(side="right", padx=(0, 8))
+            self.deleted_filter_button.pack(side="left", padx=8)
             self.sync_delete_button.pack(side="right", padx=(0, 8))
             self.purge_button.pack(side="right", padx=(8, 0))
-            self.empty_trash_button.config(state="normal" if total else "disabled")
         else:
-            self.empty_trash_button.pack_forget()
+            self.deleted_filter_button.pack_forget()
             self.sync_delete_button.pack_forget()
             self.purge_button.pack_forget()
         selected = [key for key in old_selection if key in self.records]
@@ -449,6 +448,7 @@ class App(tk.Tk):
             self.table.item(item, open=expanded)
 
     def clear(self):
+        self.wechat_deleted_only.set(False)
         self.start.set("")
         self.end.set("")
         self.kind.set("全部类型")
@@ -522,15 +522,6 @@ class App(tk.Tk):
         item = self.table.identify_row(event.y)
         if item in self.group_items:
             self.table.item(item, open=not self.table.item(item, "open"))
-            return "break"
-        # Preserve the native Ctrl/Shift range-selection behavior.
-        if not self.click_multi.get() or event.state & 0x0005:
-            return
-        if item in self.item_records:
-            self.table.focus_set()
-            self.table.focus(item)
-            self.table.selection_toggle(item)
-            self.select()
             return "break"
 
     def save(self):
@@ -614,22 +605,6 @@ class App(tk.Tk):
                         else f"已将 {len(keys)} 条收藏移入回收站")
         return "break"
 
-    def empty_trash(self):
-        if self.scope.get() != "回收站":
-            return
-        total = self.library.trash_count()
-        if not total:
-            return
-        if not messagebox.askyesno(
-                "清空回收站",
-                f"永久删除回收站中的全部 {total} 条收藏？此操作无法恢复，"
-                "当前搜索和筛选不会限制删除范围。微信中仍存在的收藏可在下次同步时重新导入。",
-                parent=self):
-            return
-        removed = self.library.empty_trash()
-        self.refresh()
-        self.status.set(f"已清空回收站，永久删除 {removed} 条本地收藏")
-
     def purge_selected(self):
         if self.scope.get() != "回收站":
             return
@@ -637,14 +612,14 @@ class App(tk.Tk):
         if not keys:
             return
         if not messagebox.askyesno(
-                "永久删除所选",
+                "清除所选",
                 f"确定永久删除选中的 {len(keys)} 条本地收藏？"
                 "这些条目不能从回收站恢复；如果微信中仍存在，下次同步可以重新导入。",
                 parent=self):
             return
         removed = self.library.purge_trash(keys)
         self.refresh()
-        self.status.set(f"已永久删除 {removed} 条本地收藏")
+        self.status.set(f"已清除 {removed} 条本地收藏")
 
     def deletion_targets(self):
         targets = {}

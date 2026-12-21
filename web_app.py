@@ -47,7 +47,8 @@ class DesktopAPI:
     def _delete_target(row):
         return wechat_deletion_target(row)
 
-    def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True):
+    def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True,
+                   wechat_deleted_only=False):
         for value in (start, end):
             if value and date.fromisoformat(value).isoformat() != value:
                 raise ValueError('请输入有效日期。')
@@ -55,8 +56,8 @@ class DesktopAPI:
             raise ValueError('开始日期不能晚于结束日期。')
         deleted = scope == '回收站'
         with self._library() as library:
-            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted)
-            scope_rows = library.query(deleted=deleted) if keyword or kind not in ('', '全部类型') or start or end else rows
+            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted, wechat_deleted_only)
+            scope_rows = library.query(deleted=deleted, wechat_deleted_only=wechat_deleted_only) if keyword or kind not in ('', '全部类型') or start or end else rows
             labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
             items = []
             for row in rows:
@@ -99,10 +100,6 @@ class DesktopAPI:
     def purge(self, keys):
         with self._library() as library:
             return library.purge_trash(list(dict.fromkeys(keys)))
-
-    def empty_trash(self):
-        with self._library() as library:
-            return library.empty_trash()
 
     def open_article(self, url, external=False):
         url = article_url(url)
