@@ -60,6 +60,9 @@ input[type=checkbox] { accent-color:var(--green); width:15px;height:15px; }
 .list-scroll { overflow:auto; flex:1; min-height:0; }
 .table-head,.collection-row { display:grid; grid-template-columns:minmax(0,1fr) 88px 58px; gap:12px; align-items:center; padding:10px 15px; }
 .table-head { position:sticky; top:0; z-index:1; background:var(--row); color:var(--muted); font-size:11px; font-weight:700; border-bottom:1px solid var(--line); text-align:left; }
+.column-sort { display:inline-flex; align-items:center; gap:4px; justify-self:start; white-space:nowrap; color:var(--muted); }
+.column-sort:hover,.column-sort.active { color:var(--green); }
+.column-sort .sort-up { transform:rotate(180deg); }
 .collection-row { min-height:57px; border-bottom:1px solid var(--line); cursor:pointer; transition:background .1s; }
 .collection-row:hover { background:var(--row); }
 .collection-row.row-selected { background:var(--soft); }

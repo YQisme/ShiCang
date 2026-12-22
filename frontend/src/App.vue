@@ -5,6 +5,7 @@ import logo from '../../assets/logo-48.png'
 
 const api = () => window.pywebview?.api
 const scope = ref('全部收藏'), search = ref(''), kind = ref(''), start = ref(''), end = ref(''), ascending = ref(true), groupBy = ref('全部')
+const sortColumn = ref('date'), typeAscending = ref(true)
 const rows = ref([]), kinds = ref([]), labels = ref([]), counts = ref({'全部收藏':0,'回收站':0})
 const picked = ref(new Set()), current = ref(null), detail = ref(null), draft = reactive({tags:'',note:''})
 const status = ref('正在连接本地收藏库…'), running = ref(false), ready = ref(false), revision = ref(0)
@@ -18,6 +19,11 @@ const nav = [{name:'全部收藏',icon:FolderHeart},{name:'回收站',icon:Trash
 const kindIcons = {'链接':Link2,'文字':FileText,'笔记':BookOpen,'图片':Image,'视频':Video,'音乐':Music,'文件':File}
 const dirty = computed(() => detail.value && (draft.tags !== (detail.value.tags || '') || draft.note !== (detail.value.note || '')))
 const allSelected = computed(() => rows.value.length > 0 && picked.value.size === rows.value.length)
+const flatRows = computed(() => {
+  if(sortColumn.value === 'date') return rows.value
+  const direction = typeAscending.value ? 1 : -1
+  return [...rows.value].sort((a,b) => direction * (a.kind || '').localeCompare(b.kind || '', 'zh-CN'))
+})
 const canDeleteWechat = computed(() => rows.value.some(r => picked.value.has(r.id) && r.can_delete_wechat))
 const filtered = computed(() => Boolean(search.value || kind.value || start.value || end.value || (scope.value==='回收站' && wechatDeletedOnly.value)))
 const groups = computed(() => {
@@ -80,14 +86,25 @@ async function showItem(id) {
 function selectRow(row,event,forceMulti=false) {
   const next = new Set(picked.value)
   if(event?.shiftKey && lastSelected.value) {
-    const a = rows.value.findIndex(r=>r.id===lastSelected.value), b = rows.value.findIndex(r=>r.id===row.id)
-    if(a >= 0 && b >= 0) rows.value.slice(Math.min(a,b),Math.max(a,b)+1).forEach(r=>next.add(r.id))
+    const ordered = groupBy.value === '全部' ? flatRows.value : rows.value
+    const a = ordered.findIndex(r=>r.id===lastSelected.value), b = ordered.findIndex(r=>r.id===row.id)
+    if(a >= 0 && b >= 0) ordered.slice(Math.min(a,b),Math.max(a,b)+1).forEach(r=>next.add(r.id))
   } else if(forceMulti || event?.ctrlKey || event?.metaKey) { if(next.has(row.id)) next.delete(row.id); else next.add(row.id) }
   else { next.clear();next.add(row.id) }
   picked.value = next; lastSelected.value = row.id
   if(current.value !== row.id) showItem(row.id)
 }
 function toggleAll() { picked.value = allSelected.value ? new Set() : new Set(rows.value.map(r=>r.id)) }
+function sortDate() {
+  if(sortColumn.value === 'date' || groupBy.value !== '全部') ascending.value = !ascending.value
+  sortColumn.value = 'date'
+  flatLimit.value = 160
+}
+function sortType() {
+  if(sortColumn.value === 'type') typeAscending.value = !typeAscending.value
+  sortColumn.value = 'type'
+  flatLimit.value = 160
+}
 function switchScope(name) { scope.value = name; picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
 function filterWechatDeleted() { picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
 function clearFilters() { search.value='';kind.value='';start.value='';end.value='';wechatDeletedOnly.value=false;reload() }
@@ -149,14 +166,17 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
           </div>
         </div>
       </header>
-      <div class="toolbar"><div class="searchbox"><Search :size="19"/><input v-model="search" placeholder="搜索标题、内容、标签…"/><button v-if="search" class="icon-btn" @click="search=''"><X :size="15"/></button></div><select v-model="kind" aria-label="收藏类型"><option value="">全部类型</option><option v-for="item in kinds" :key="item">{{item}}</option></select><button class="btn secondary" :class="{selected:showFilters}" @click="showFilters=!showFilters"><ListFilter :size="17"/>日期筛选</button><button class="btn secondary" @click="ascending=!ascending"><ArrowDownUp :size="16"/>{{ascending?'从旧到新':'从新到旧'}}</button><button class="icon-btn detail-toggle" title="显示或隐藏详情" @click="showDetail=!showDetail"><component :is="showDetail?PanelRightClose:PanelRightOpen" :size="20"/></button></div>
+      <div class="toolbar"><div class="searchbox"><Search :size="19"/><input v-model="search" placeholder="搜索标题、内容、标签…"/><button v-if="search" class="icon-btn" @click="search=''"><X :size="15"/></button></div><select v-model="kind" aria-label="收藏类型"><option value="">全部类型</option><option v-for="item in kinds" :key="item">{{item}}</option></select><button class="btn secondary" :class="{selected:showFilters}" @click="showFilters=!showFilters"><ListFilter :size="17"/>日期筛选</button><button class="btn secondary" @click="sortDate"><ArrowDownUp :size="16"/>{{ascending?'从旧到新':'从新到旧'}}</button><button class="icon-btn detail-toggle" title="显示或隐藏详情" @click="showDetail=!showDetail"><component :is="showDetail?PanelRightClose:PanelRightOpen" :size="20"/></button></div>
       <div v-if="showFilters" class="datebar"><label>开始日期<input type="date" v-model="start"></label><label>结束日期<input type="date" v-model="end"></label><button class="btn primary" @click="reload">筛选</button><button class="btn secondary" @click="clearFilters">清除</button></div>
       <div class="actionbar"><div class="flex items-center gap-3 min-w-0"><button class="btn text-button" @click="toggleAll"><component :is="allSelected?CheckSquare:Square" :size="17"/>{{allSelected?'取消全选':'全选'}}</button><label v-if="scope==='回收站'" class="check-line"><input type="checkbox" v-model="wechatDeletedOnly" @change="filterWechatDeleted">微信已删除</label><span class="muted text-xs">已选 {{picked.size}} 条</span></div><div class="flex items-center gap-1.5"><template v-if="scope==='回收站'"><button class="btn danger" :disabled="!picked.size" @click="confirmAction('清除所选',`永久删除 ${picked.size} 条本地收藏？`,'purge',[[...picked]],'已清除所选收藏')">清除所选</button><button class="btn danger" :disabled="!canDeleteWechat||running" @click="startWechatDelete">同步删除微信收藏</button></template><button class="btn secondary" :disabled="!picked.size" @click="deleteSelected"><Trash2 :size="15"/>{{scope==='回收站'?'恢复收藏':'删除所选'}}</button></div></div>
       <div ref="contentGrid" class="content-grid" :class="{'no-detail':!showDetail}" :style="{'--detail-width':detailWidth+'%'}">
         <section class="list-panel flex min-h-0 flex-col"><div class="list-top"><div class="flex items-center gap-2"><Layers3 :size="18"/><select v-model="groupBy" aria-label="分组展示"><option>全部</option><option>收藏日期</option><option>类型</option><option>标签</option></select></div><div v-if="groupBy!=='全部'" class="flex items-center gap-2"><button class="btn text-button" @click="setGroups(true)">展开全部</button><button class="btn text-button" @click="setGroups(false)">折叠全部</button></div></div>
-          <div class="list-scroll"><div class="table-head"><span>收藏标题</span><span>日期</span><span>类型</span></div>
+          <div class="list-scroll"><div class="table-head"><span>收藏标题</span><template v-if="groupBy==='全部'">
+              <button class="column-sort" :class="{active:sortColumn==='date'}" :title="sortColumn==='date' ? (ascending?'当前从旧到新，点击从新到旧':'当前从新到旧，点击从旧到新') : '按日期排序'" @click="sortDate">日期<component :is="sortColumn==='date'?ChevronDown:ArrowDownUp" :class="{'sort-up':sortColumn==='date'&&!ascending}" :size="13"/></button>
+              <button class="column-sort" :class="{active:sortColumn==='type'}" :title="sortColumn==='type' ? (typeAscending?'当前类型升序，点击降序':'当前类型降序，点击升序') : '按类型排序'" @click="sortType">类型<component :is="sortColumn==='type'?ChevronDown:ArrowDownUp" :class="{'sort-up':sortColumn==='type'&&!typeAscending}" :size="13"/></button>
+            </template><template v-else><span>日期</span><span>类型</span></template></div>
             <div v-if="rows.length===0 && !groups.length" class="empty"><FolderHeart :size="40" :stroke-width="1.2"/><strong>{{ready?'暂无匹配收藏':'正在加载收藏'}}</strong><span>{{filtered?'调整搜索条件或清除筛选':'可同步微信收藏或手动添加'}}</span></div>
-            <template v-if="groupBy==='全部'"><div v-for="row in rows.slice(0,flatLimit)" :key="row.id" class="collection-row" :class="{'row-selected':picked.has(row.id),'row-current':current===row.id}" @click="selectRow(row,$event)"><div class="row-title"><component :is="picked.has(row.id)?CheckSquare:Square" class="row-check" :size="16" @click.stop="selectRow(row,$event,true)"/><span class="kind-icon" :class="`kind-${row.kind}`"><component :is="kindIcons[row.kind]||File" :size="19" :stroke-width="1.65"/></span><div class="min-w-0"><div class="title-text">{{row.title}}</div><div v-if="row.labels.length||row.wechat_deleted" class="row-labels"><span v-for="tag in row.labels.slice(0,3)" :key="tag" class="tag">{{tag}}</span><span v-if="row.labels.length>3" class="tag">+{{row.labels.length-3}}</span><span v-if="row.wechat_deleted" class="tag">微信已删除</span></div></div></div><span class="row-date">{{rowDate(row)}}</span><span class="type-chip">{{row.kind}}</span></div><button v-if="flatLimit<rows.length" class="load-more" @click="flatLimit+=160">显示更多收藏（{{rows.length-flatLimit}}）</button></template>
+            <template v-if="groupBy==='全部'"><div v-for="row in flatRows.slice(0,flatLimit)" :key="row.id" class="collection-row" :class="{'row-selected':picked.has(row.id),'row-current':current===row.id}" @click="selectRow(row,$event)"><div class="row-title"><component :is="picked.has(row.id)?CheckSquare:Square" class="row-check" :size="16" @click.stop="selectRow(row,$event,true)"/><span class="kind-icon" :class="`kind-${row.kind}`"><component :is="kindIcons[row.kind]||File" :size="19" :stroke-width="1.65"/></span><div class="min-w-0"><div class="title-text">{{row.title}}</div><div v-if="row.labels.length||row.wechat_deleted" class="row-labels"><span v-for="tag in row.labels.slice(0,3)" :key="tag" class="tag">{{tag}}</span><span v-if="row.labels.length>3" class="tag">+{{row.labels.length-3}}</span><span v-if="row.wechat_deleted" class="tag">微信已删除</span></div></div></div><span class="row-date">{{rowDate(row)}}</span><span class="type-chip">{{row.kind}}</span></div><button v-if="flatLimit<rows.length" class="load-more" @click="flatLimit+=160">显示更多收藏（{{rows.length-flatLimit}}）</button></template>
             <template v-else><div v-for="group in visibleGroups" :key="group.key" :class="{'month-section':group.monthGroup}"><button class="group-row" :class="{'year-row':group.yearHeader,'month-row':group.monthGroup}" @click="toggleGroup(group)"><component :is="isOpen(group)?ChevronDown:ChevronRight" :size="17"/>{{group.displayLabel || group.label}} <span>{{group.yearHeader?group.count:group.items.length}}</span></button><template v-if="!group.yearHeader && isOpen(group)"><div v-for="row in group.items.slice(0,limits[group.key]||160)" :key="group.key+row.id" class="collection-row" :class="{'row-selected':picked.has(row.id),'row-current':current===row.id}" @click="selectRow(row,$event)"><div class="row-title"><component :is="picked.has(row.id)?CheckSquare:Square" class="row-check" :size="16" @click.stop="selectRow(row,$event,true)"/><span class="kind-icon"><component :is="kindIcons[row.kind]||File" :size="19" :stroke-width="1.65"/></span><div class="min-w-0"><div class="title-text">{{row.title}}</div><div class="row-labels"><span v-for="tag in row.labels.slice(0,3)" :key="tag" class="tag">{{tag}}</span><span v-if="row.wechat_deleted" class="tag">微信已删除</span></div></div></div><span class="row-date">{{rowDate(row)}}</span><span class="type-chip">{{row.kind}}</span></div><button v-if="(limits[group.key]||160)<group.items.length" class="load-more" @click="limits[group.key]=(limits[group.key]||160)+160">显示更多收藏</button></template></div></template>
           </div>
         </section>
