@@ -8,7 +8,8 @@ const scope = ref('全部收藏'), search = ref(''), kind = ref(''), start = ref
 const rows = ref([]), kinds = ref([]), labels = ref([]), counts = ref({'全部收藏':0,'回收站':0})
 const picked = ref(new Set()), current = ref(null), detail = ref(null), draft = reactive({tags:'',note:''})
 const status = ref('正在连接本地收藏库…'), running = ref(false), ready = ref(false), revision = ref(0)
-const automatic = ref(true), copyLinks = ref(true), wechatDeletedOnly = ref(false), showFilters = ref(false), dark = ref(localStorage.getItem('shicang-theme') === 'dark'), showDetail = ref(true)
+const wechatDeletedOnly = ref(false), showFilters = ref(false), dark = ref(localStorage.getItem('shicang-theme') === 'dark'), showDetail = ref(true)
+const showAlternatives = ref(false), alternativesMenu = ref(null)
 const detailWidth = ref(38), contentGrid = ref(null)
 const groupStates = reactive({}), limits = reactive({}), dialog = ref(null), lastSelected = ref(null), flatLimit = ref(160)
 const form = reactive({title:'',url:'',kind:'链接',date:new Date().toLocaleDateString('sv-SE'),body:''})
@@ -94,13 +95,16 @@ async function action(method,args,message,refresh=true) { try { await invoke(met
 function confirmAction(title,text,method,args,message) { dialog.value={type:'confirm',title,text,run:()=>action(method,args,message)} }
 async function acceptDialog() { const run=dialog.value?.run;dialog.value=null;if(run) await run() }
 function openManual() { Object.assign(form,{title:'',url:'',kind:'链接',date:new Date().toLocaleDateString('sv-SE'),body:''});dialog.value={type:'manual',title:'手动添加收藏'} }
+function closeAlternatives(event) { if(!alternativesMenu.value?.contains(event.target)) showAlternatives.value=false }
+function syncForeground() { showAlternatives.value=false;sync('sync_window',[true,true]) }
+function addAlternative() { showAlternatives.value=false;openManual() }
 async function saveManual() { try {const id=await invoke('add_manual',form.title,form.url,form.kind,form.date,form.body);dialog.value=null;scope.value='全部收藏';clearFilters();await reload();picked.value=new Set([id]);await showItem(id);status.value='已添加收藏'}catch(err){error(err)} }
 async function saveDetail() { if(!detail.value)return;try{await invoke('save',detail.value.id,draft.tags,draft.note);detail.value={...detail.value,tags:draft.tags,note:draft.note};status.value='已保存标签与备注';await reload()}catch(err){error(err)} }
 async function sync(method,args=[]) { if(running.value)return;try{running.value=true;await invoke(method,...args);await poll()}catch(err){running.value=false;error(err)} }
 async function poll() { if(!api())return;try{const job=await invoke('job_status');running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;if(job.revision!==revision.value){revision.value=job.revision;await reload()}}catch(err){error(err)} }
 function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-theme',dark.value?'dark':'light')}
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
-function keyboard(event){ if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
+function keyboard(event){ if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
 function deleteSelected(){if(scope.value==='回收站')action('set_deleted',[[...picked.value],false],'已恢复收藏');else confirmAction('移入回收站',`将选中的 ${picked.value.size} 条收藏移入本地回收站？`,'set_deleted',[[...picked.value],true],'已移入回收站')}
 async function startWechatDelete(){
   const targets=rows.value.filter(row=>picked.value.has(row.id)&&row.can_delete_wechat)
@@ -115,8 +119,8 @@ async function startWechatDelete(){
 async function connect(){if(ready.value||!api())return;ready.value=true;status.value='本地收藏库已就绪';await reload();await poll();pollTimer=setInterval(poll,600)}
 watch([search,kind,ascending],()=>{clearTimeout(searchTimer);searchTimer=setTimeout(reload,180)})
 watch(groupBy,()=>{flatLimit.value=160})
-onMounted(()=>{window.addEventListener('pywebviewready',connect);window.addEventListener('keydown',keyboard);connect()})
-onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.removeEventListener('keydown',keyboard)})
+onMounted(()=>{window.addEventListener('pywebviewready',connect);window.addEventListener('keydown',keyboard);window.addEventListener('click',closeAlternatives);connect()})
+onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.removeEventListener('keydown',keyboard);window.removeEventListener('click',closeAlternatives)})
 </script>
 
 <template>
@@ -128,14 +132,23 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
       <div class="side-label mt-7">浏览方式</div>
       <button v-for="entry in [{name:'全部',icon:Layers3},{name:'收藏日期',icon:CalendarDays},{name:'类型',icon:ListFilter},{name:'标签',icon:Tags}]" :key="entry.name" class="nav-item small" :class="{chosen:groupBy===entry.name}" @click="groupBy=entry.name"><component :is="entry.icon" :size="17"/><span>{{entry.name}}</span><span v-if="entry.name==='全部'" class="nav-count">{{rows.length}}</span></button>
       <div class="sidebar-bottom mt-auto">
-        <div class="side-label">微信窗口同步</div>
-        <label class="check-line"><input type="checkbox" v-model="automatic">自动翻页</label><label class="check-line"><input type="checkbox" v-model="copyLinks">获取文章链接</label>
-        <button class="btn secondary w-full mt-3 justify-center" :disabled="running||!ready" @click="sync('sync_window',[automatic,copyLinks])"><RefreshCw :size="16"/>前台同步</button>
         <button class="theme-btn" @click="toggleTheme"><component :is="dark?Sun:Moon" :size="18"/>{{dark?'浅色模式':'深色模式'}}</button>
       </div>
     </aside>
     <main class="workspace flex flex-col min-w-0">
-      <header class="topbar"><div><h1>{{scope}}</h1><div class="muted mt-1">{{rows.length}} 条收藏<span v-if="filtered"> / {{counts[scope]}} 条</span></div></div><div class="flex items-center gap-2"><button class="btn secondary" @click="openManual"><Plus :size="18"/>手动添加</button><button class="btn primary" :disabled="running||!ready" @click="sync('sync_database')"><component :is="running?LoaderCircle:Database" :class="{'animate-spin':running}" :size="18"/>数据库同步（后台）</button></div></header>
+      <header class="topbar">
+        <div><h1>{{scope}}</h1><div class="muted mt-1">{{rows.length}} 条收藏<span v-if="filtered"> / {{counts[scope]}} 条</span></div></div>
+        <div class="flex items-center gap-2">
+          <span title="后台读取微信本地收藏数据库，无需占用微信前台窗口。"><button class="btn primary" :disabled="running||!ready" @click="sync('sync_database')"><component :is="running?LoaderCircle:Database" :class="{'animate-spin':running}" :size="18"/>数据库同步</button></span>
+          <div ref="alternativesMenu" class="alternatives">
+            <button class="btn secondary" :aria-expanded="showAlternatives" aria-controls="alternatives-panel" title="展开其他收藏录入方式：前台同步和手动添加。" @click="showAlternatives=!showAlternatives">备选<ChevronDown :size="16"/></button>
+            <div v-if="showAlternatives" id="alternatives-panel" class="alternatives-panel">
+              <span title="通过微信收藏窗口自动翻页并获取文章链接，同步时会使用前台窗口及鼠标、键盘和剪贴板。"><button class="btn secondary" :disabled="running||!ready" @click="syncForeground"><RefreshCw :size="16"/>前台同步</button></span>
+              <button class="btn secondary" title="手动录入一条本地收藏，无需登录微信。" @click="addAlternative"><Plus :size="16"/>手动添加</button>
+            </div>
+          </div>
+        </div>
+      </header>
       <div class="toolbar"><div class="searchbox"><Search :size="19"/><input v-model="search" placeholder="搜索标题、内容、标签…"/><button v-if="search" class="icon-btn" @click="search=''"><X :size="15"/></button></div><select v-model="kind" aria-label="收藏类型"><option value="">全部类型</option><option v-for="item in kinds" :key="item">{{item}}</option></select><button class="btn secondary" :class="{selected:showFilters}" @click="showFilters=!showFilters"><ListFilter :size="17"/>日期筛选</button><button class="btn secondary" @click="ascending=!ascending"><ArrowDownUp :size="16"/>{{ascending?'从旧到新':'从新到旧'}}</button><button class="icon-btn detail-toggle" title="显示或隐藏详情" @click="showDetail=!showDetail"><component :is="showDetail?PanelRightClose:PanelRightOpen" :size="20"/></button></div>
       <div v-if="showFilters" class="datebar"><label>开始日期<input type="date" v-model="start"></label><label>结束日期<input type="date" v-model="end"></label><button class="btn primary" @click="reload">筛选</button><button class="btn secondary" @click="clearFilters">清除</button></div>
       <div class="actionbar"><div class="flex items-center gap-3 min-w-0"><button class="btn text-button" @click="toggleAll"><component :is="allSelected?CheckSquare:Square" :size="17"/>{{allSelected?'取消全选':'全选'}}</button><label v-if="scope==='回收站'" class="check-line"><input type="checkbox" v-model="wechatDeletedOnly" @change="filterWechatDeleted">微信已删除</label><span class="muted text-xs">已选 {{picked.size}} 条</span></div><div class="flex items-center gap-1.5"><template v-if="scope==='回收站'"><button class="btn danger" :disabled="!picked.size" @click="confirmAction('清除所选',`永久删除 ${picked.size} 条本地收藏？`,'purge',[[...picked]],'已清除所选收藏')">清除所选</button><button class="btn danger" :disabled="!canDeleteWechat||running" @click="startWechatDelete">同步删除微信收藏</button></template><button class="btn secondary" :disabled="!picked.size" @click="deleteSelected"><Trash2 :size="15"/>{{scope==='回收站'?'恢复收藏':'删除所选'}}</button></div></div>
