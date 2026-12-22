@@ -565,11 +565,11 @@ class ArticleLinks:
         stable = 0
         last = None
         last_empty = False
-        for attempt in range(30):
-            time.sleep(0.2)
+        for attempt in range(50):
+            time.sleep(0.12)
             if not self._foreground() or value.CurrentValue != title:
                 raise ValueError("无法确认微信收藏搜索内容。")
-            if attempt == 7 and last is None:
+            if attempt == 12 and last is None:
                 focused = self.automation.GetFocusedElement()
                 if focused and self.automation.CompareElements(focused, edit):
                     self.api.keybd_event(self.con.VK_RETURN, 0, 0, 0)
@@ -579,7 +579,7 @@ class ArticleLinks:
                 empty = not lists and no_results()
                 stable = stable + 1 if empty and last_empty else 0
                 last_empty = empty
-                if empty and stable >= 4:
+                if empty and stable >= 7:
                     return None
                 last = None
                 continue
@@ -596,7 +596,7 @@ class ArticleLinks:
                 continue
             stable = stable + 1 if current == last else 0
             last = current
-            if stable >= 4:
+            if stable >= (2 if named_for_query else 7):
                 self.favorites = result
                 return result
         raise ValueError("无法确认微信收藏搜索结果已加载。")
@@ -703,14 +703,16 @@ class ArticleLinks:
             self.api.keybd_event(self.con.VK_SHIFT, 0, self.con.KEYEVENTF_KEYUP, 0)
 
     def _find_delete_menu(self, condition):
-        for _ in range(5):
-            time.sleep(0.12)
+        deadline = time.monotonic() + 0.6
+        while True:
             menus = self.root.FindAllBuildCache(self.uia.TreeScope_Subtree, condition, self.menu_cache)
             if menus.Length == 1:
                 return menus.GetElement(0)
             if menus.Length > 1:
                 raise ValueError("无法唯一确认微信删除菜单。")
-        return None
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
     def delete_favorite(self, name, visible_names, title, account, require_confirmation=False):
         """Delete a uniquely matching visible title using the exact Delete menu command."""
@@ -775,8 +777,8 @@ class ArticleLinks:
         confirmation_clicked = False
         confirmation_attempts = 0
         next_confirmation = 0.0
-        for _ in range(60):
-            time.sleep(0.5)
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
             if not self._foreground():
                 return False
             if confirmation_attempts < 3 and time.monotonic() >= next_confirmation:
@@ -784,21 +786,23 @@ class ArticleLinks:
                     result = self.confirm_delete_dialog(title)
                 except Exception as exc:
                     LOG.debug("Waiting for Weixin confirmation controls: %s", type(exc).__name__)
+                    time.sleep(0.12)
                     continue
                 if result is False:
                     return False
                 if result is True:
                     confirmation_clicked = True
                     confirmation_attempts += 1
-                    next_confirmation = time.monotonic() + 2.0
+                    next_confirmation = time.monotonic() + 1.0
             if (self.gui.GetForegroundWindow() == original_window
                     and not self.favorites.CurrentIsOffscreen and name not in visible_names()):
                 if requires_title_confirmation and not confirmation_clicked:
                     LOG.warning("Delete result did not expose a title confirmation for a combined search card")
                     return False
-                time.sleep(0.25)
+                time.sleep(0.12)
                 return (self.gui.GetForegroundWindow() == original_window
                         and not self.favorites.CurrentIsOffscreen and name not in visible_names())
+            time.sleep(0.12)
         LOG.warning("Weixin deletion did not complete after %d confirmation attempts", confirmation_attempts)
         return False
 
