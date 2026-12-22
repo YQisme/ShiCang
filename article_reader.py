@@ -113,23 +113,136 @@ def show_page_loading(window):
         hide()
 
 
+def scroll_to_page_edge(window, bottom=False):
+    """Jump within the document or the main scrollable article container."""
+    window.evaluate_js("""(() => {
+        const root = document.scrollingElement || document.documentElement;
+        let target = root;
+        if (root.scrollHeight <= root.clientHeight + 1) {
+            let largest = 0;
+            for (const element of document.querySelectorAll('body *')) {
+                if (element.scrollHeight <= element.clientHeight + 1 || !/^(auto|scroll)$/.test(getComputedStyle(element).overflowY)) continue;
+                const rect = element.getBoundingClientRect();
+                const area = Math.max(0, Math.min(rect.right, innerWidth) - Math.max(rect.left, 0)) *
+                             Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0));
+                if (area > largest) { largest = area; target = element; }
+            }
+        }
+        const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+        target.scrollTo({top: %s, behavior});
+    })()""" % ("target.scrollHeight" if bottom else "0"))
+
+
+def enable_text_context_menu(window):
+    """Allow the native WebView2 context menu, including Copy for selected text."""
+    webview = window.native.webview
+
+    def initialized(_, args):
+        if args.IsSuccess:
+            webview.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+
+    webview.CoreWebView2InitializationCompleted += initialized
+    if webview.CoreWebView2 is not None:
+        webview.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+
+
 def floating_reading_controls(window, get_status, mark):
     """Add native controls over the WebView, outside the article's webpage."""
     from System import Action
-    from System.Drawing import Color, Font, FontStyle, Rectangle, Size
-    from System.Windows.Forms import BorderStyle, CheckBox, FlatStyle, Panel, TextRenderer, ToolTip
+    from System.Drawing import Bitmap, Color, Font, FontStyle, Graphics, Pen, Rectangle, Region, Size
+    from System.Drawing.Drawing2D import GraphicsPath, LineCap, LineJoin, SmoothingMode
+    from System.Windows.Forms import Button, CheckBox, FlatStyle, Panel, TextRenderer, Timer, ToolTip
 
     form = window.native
     panel = Panel()
-    panel.AccessibleName = "阅读状态"
+    panel.AccessibleName = "阅读工具"
     panel.BackColor = Color.FromArgb(255, 255, 255)
-    panel.BorderStyle = BorderStyle.FixedSingle
     choices = {}
+    navigation = []
     tips = ToolTip()
     font = Font("Microsoft YaHei UI", 10, FontStyle.Bold)
     green = Color.FromArgb(8, 124, 97)
     pale = Color.FromArgb(235, 244, 239)
     ink = Color.FromArgb(33, 60, 53)
+    outline = Color.FromArgb(219, 231, 225)
+    tile = Color.FromArgb(245, 248, 246)
+    hover = Color.FromArgb(225, 240, 232)
+    hover_targets = {}
+    hover_timer = Timer()
+    hover_timer.Interval = 16
+    icon_size = 0
+
+    def rounded_path(width, height, radius):
+        path = GraphicsPath()
+        diameter = min(2 * radius, width, height)
+        for x, y, angle in ((0, 0, 180), (width - diameter, 0, 270),
+                            (width - diameter, height - diameter, 0), (0, height - diameter, 90)):
+            path.AddArc(x, y, diameter, diameter, angle, 90)
+        path.CloseFigure()
+        return path
+
+    def round_control(control, radius):
+        path = rounded_path(control.Width, control.Height, radius)
+        try:
+            previous = control.Region
+            control.Region = Region(path)
+            if previous is not None:
+                previous.Dispose()
+        finally:
+            path.Dispose()
+
+    def paint_border(_, args):
+        scale = form.DeviceDpi / 96
+        path = rounded_path(panel.Width - 1, panel.Height - 1, max(1, round(12 * scale)))
+        pen = Pen(outline)
+        try:
+            args.Graphics.SmoothingMode = SmoothingMode.AntiAlias
+            args.Graphics.DrawPath(pen, path)
+        finally:
+            pen.Dispose()
+            path.Dispose()
+
+    def draw_edge_icon(bottom, size):
+        bitmap = Bitmap(size, size)
+        graphics = Graphics.FromImage(bitmap)
+        pen = Pen(green, 2.0)
+        try:
+            graphics.SmoothingMode = SmoothingMode.AntiAlias
+            graphics.ScaleTransform(size / 24, size / 24)
+            pen.StartCap = LineCap.Round
+            pen.EndCap = LineCap.Round
+            pen.LineJoin = LineJoin.Round
+            bar_y, tip_y, tail_y, wing_y = (20, 16, 4, 11) if bottom else (4, 8, 20, 13)
+            graphics.DrawLine(pen, 5, bar_y, 19, bar_y)
+            graphics.DrawLine(pen, 12, tail_y, 12, tip_y)
+            graphics.DrawLine(pen, 7, wing_y, 12, tip_y)
+            graphics.DrawLine(pen, 17, wing_y, 12, tip_y)
+        finally:
+            pen.Dispose()
+            graphics.Dispose()
+        return bitmap
+
+    def animate_hover(*_):
+        moving = False
+        for button, target in hover_targets.items():
+            current = button.BackColor
+            channels = [(getattr(current, name), getattr(target, name)) for name in ("R", "G", "B")]
+            if all(abs(value - end) <= 2 for value, end in channels):
+                color = target
+            else:
+                moving = True
+                color = Color.FromArgb(*(round(value + (end - value) * .35) for value, end in channels))
+            button.BackColor = color
+            button.FlatAppearance.MouseOverBackColor = color
+        if not moving:
+            hover_timer.Stop()
+
+    def set_hover(button, active):
+        hover_targets[button] = hover if active else tile
+        hover_timer.Start()
+
+    hover_timer.Tick += animate_hover
+    panel.Paint += paint_border
 
     def refresh():
         if form.IsDisposed or not form.IsHandleCreated:
@@ -148,7 +261,26 @@ def floating_reading_controls(window, get_status, mark):
             checkbox.FlatAppearance.BorderColor = green if active else pale
             checkbox.FlatAppearance.MouseOverBackColor = pale
 
-    for status in ("已看", "待看"):
+    for bottom, description in ((False, "返回顶部"), (True, "跳转底部")):
+        button = Button()
+        button.AccessibleName = description
+        button.FlatStyle = FlatStyle.Flat
+        button.UseVisualStyleBackColor = False
+        button.ForeColor = green
+        button.BackColor = tile
+        button.FlatAppearance.BorderSize = 0
+        button.FlatAppearance.MouseOverBackColor = tile
+        button.FlatAppearance.MouseDownBackColor = hover
+        button.MouseEnter += lambda _, __, button=button: set_hover(button, True)
+        button.MouseLeave += lambda _, __, button=button: set_hover(button, False)
+        hover_targets[button] = tile
+        button.Click += lambda _, __, bottom=bottom: threading.Thread(
+            target=scroll_to_page_edge, args=(window, bottom), daemon=True).start()
+        tips.SetToolTip(button, description)
+        panel.Controls.Add(button)
+        navigation.append(button)
+
+    for status in (("已看", "待看") if get_status() else ()):
         checkbox = CheckBox()
         checkbox.Text = status
         checkbox.AccessibleName = status
@@ -162,24 +294,44 @@ def floating_reading_controls(window, get_status, mark):
         choices[status] = checkbox
 
     def layout(*_):
+        nonlocal icon_size
         area = form.webview.Bounds
         if area.Width <= 0 or area.Height <= 0:
             return
         scale = form.DeviceDpi / 96
         min_width, padding, min_height, gap = (max(1, round(value * scale)) for value in (100, 6, 35, 4))
-        preferred = [checkbox.GetPreferredSize(Size.Empty) for checkbox in choices.values()]
-        text_width = max(TextRenderer.MeasureText(checkbox.Text, checkbox.Font).Width for checkbox in choices.values())
-        # Allow room for the check glyph, native text padding, and the full label.
-        choice_width = max(min_width, max(size.Width for size in preferred) + round(12 * scale),
-                           text_width + round(36 * scale))
+        choice_width, height = min_width, min_height
+        if choices:
+            preferred = [checkbox.GetPreferredSize(Size.Empty) for checkbox in choices.values()]
+            text_width = max(TextRenderer.MeasureText(checkbox.Text, checkbox.Font).Width for checkbox in choices.values())
+            # Allow room for the check glyph, native text padding, and the full label.
+            choice_width = max(min_width, max(size.Width for size in preferred) + round(12 * scale),
+                               text_width + round(36 * scale))
+            height = max(min_height, max(size.Height for size in preferred) + round(8 * scale))
         width = choice_width + 2 * padding + 2
-        height = max(min_height, max(size.Height for size in preferred) + round(8 * scale))
-        total_height = 2 * height + 2 * padding + gap + 2
+        nav_height = max(1, round(40 * scale))
+        total_height = nav_height + len(choices) * (height + gap) + 2 * padding + 2
         x = max(area.Left, area.Right - width - round(14 * scale))
         y = area.Top + max(0, (area.Height - total_height) // 2)
         panel.Bounds = Rectangle(x, y, width, total_height)
+        left_width = (choice_width - gap) // 2
+        navigation[0].Bounds = Rectangle(padding, padding, left_width, nav_height)
+        navigation[1].Bounds = Rectangle(padding + left_width + gap, padding, choice_width - left_width - gap, nav_height)
+        radius = max(1, round(8 * scale))
+        round_control(panel, max(1, round(12 * scale)))
+        for button in navigation:
+            round_control(button, radius)
+        new_icon_size = max(1, round(26 * scale))
+        if new_icon_size != icon_size:
+            for index, button in enumerate(navigation):
+                old_image = button.Image
+                button.Image = draw_edge_icon(index == 1, new_icon_size)
+                if old_image is not None:
+                    old_image.Dispose()
+            icon_size = new_icon_size
         for index, checkbox in enumerate(choices.values()):
-            checkbox.Bounds = Rectangle(padding, padding + index * (height + gap), choice_width, height)
+            checkbox.Bounds = Rectangle(padding, padding + nav_height + gap + index * (height + gap), choice_width, height)
+            round_control(checkbox, radius)
         panel.BringToFront()
 
     form.Controls.Add(panel)
@@ -187,6 +339,11 @@ def floating_reading_controls(window, get_status, mark):
     def dispose_resources(*_):
         tips.Dispose()
         font.Dispose()
+        hover_timer.Stop()
+        hover_timer.Dispose()
+        for button in navigation:
+            if button.Image is not None:
+                button.Image.Dispose()
 
     panel.Disposed += dispose_resources
     form.ClientSizeChanged += layout
@@ -300,8 +457,8 @@ def main(initial_url=None, database=None, item_id=None, ready_file=None):
         MenuAction("复制地址", copy_address),
         MenuAction("浏览器打开", lambda: webbrowser.open(current_url())),
     ]
-    if read_status:
-        window.events.before_show += attach_reading_controls
+    window.events.before_show += attach_reading_controls
+    window.events.before_show += lambda: enable_text_context_menu(window)
     window.events.before_show += lambda: show_page_loading(window)
     if ready_file is not None:
         def notify_shown():
