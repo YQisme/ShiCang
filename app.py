@@ -16,7 +16,7 @@ import uuid
 import webbrowser
 
 from library import Library, normalize, wechat_deletion_target
-from article_reader import WEBVIEW2_DOWNLOAD, webview2_available
+from article_reader import WEBVIEW2_DOWNLOAD, reader_command, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
 
@@ -87,6 +87,7 @@ class App(tk.Tk):
         self.cipher_path = None
         self.search = tk.StringVar()
         self.kind = tk.StringVar(value="全部类型")
+        self.read_status = tk.StringVar(value="全部阅读状态")
         self.start = tk.StringVar()
         self.end = tk.StringVar()
         self.sort = tk.StringVar(value="从旧到新")
@@ -238,6 +239,9 @@ class App(tk.Tk):
         ttk.Combobox(bar, textvariable=self.sort, values=["从旧到新", "从新到旧"],
                      state="readonly", width=10).pack(side="right")
         ttk.Label(bar, text="时间顺序", foreground=MUTED).pack(side="right", padx=(0, 6))
+        ttk.Combobox(bar, textvariable=self.read_status, values=["全部阅读状态", "已看", "待看"],
+                     state="readonly", width=12).pack(side="right", padx=(0, 10))
+        self.read_status.trace_add("write", lambda *_: self.refresh())
         self.group_by.trace_add("write", lambda *_: self.refresh())
         selection_bar = ttk.Frame(main)
         selection_bar.pack(fill="x", pady=(0, 8))
@@ -361,8 +365,9 @@ class App(tk.Tk):
             return
         self.kind_picker["values"] = ["全部类型"] + self.library.kinds()
         deleted = self.scope.get() == "回收站"
+        read_status = "" if deleted or self.read_status.get() == "全部阅读状态" else self.read_status.get()
         rows = self.library.query(self.search.get(), "" if self.kind.get() == "全部类型" else self.kind.get(),
-                                  start, end, self.sort.get() == "从旧到新", deleted, self.wechat_deleted_only.get())
+                                  start, end, self.sort.get() == "从旧到新", deleted, self.wechat_deleted_only.get(), read_status)
         old_selection = self.selected_keys()
         old_focus = self.item_records.get(self.table.focus())
         self.records = {row["id"]: row for row in rows}
@@ -381,7 +386,7 @@ class App(tk.Tk):
         for row in rows:
             for label in collection_groups(row, mode):
                 groups.setdefault(label, []).append(row)
-        if mode == "按标签" and (self.search.get() or self.kind.get() != "全部类型" or start or end):
+        if mode == "按标签" and (self.search.get() or self.kind.get() != "全部类型" or start or end or read_status):
             # A temporary filter must not make existing label names disappear.
             for row in self.library.query(deleted=deleted, wechat_deleted_only=self.wechat_deleted_only.get()):
                 for label in collection_groups(row, mode):
@@ -432,6 +437,8 @@ class App(tk.Tk):
         key = row["id"]
         item = key if group_index is None else f"collection:{group_index}:{key}"
         tags = ", ".join(part for part in (row["wechat_tags"], row["tags"]) if part)
+        if row["url"]:
+            tags = f'{row["read_status"]}  {tags}'.rstrip()
         if row["wechat_deleted"]:
             tags = (tags + " " if tags else "") + "微信已删除"
         self.table.insert(parent, "end", iid=item, text=row["title"],
@@ -450,6 +457,7 @@ class App(tk.Tk):
 
     def clear(self):
         self.wechat_deleted_only.set(False)
+        self.read_status.set("全部阅读状态")
         self.start.set("")
         self.end.set("")
         self.kind.set("全部类型")
@@ -561,17 +569,8 @@ class App(tk.Tk):
                     webbrowser.open(WEBVIEW2_DOWNLOAD)
                 return
             try:
-                if frozen:
-                    process = subprocess.Popen(
-                        [sys.executable, "--article-reader", row["url"]],
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                else:
-                    process = subprocess.Popen(
-                        [sys.executable, str(ROOT / "article_reader.py")],
-                        stdin=subprocess.PIPE, text=True, encoding="utf-8",
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), cwd=ROOT)
-                    with process.stdin:
-                        process.stdin.write(row["url"] + "\n")
+                process = subprocess.Popen(reader_command(row["url"], data_directory() / "favorites.sqlite3", row["id"]),
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), cwd=ROOT)
                 self.status.set("正在打开内置文章阅读器…")
                 self.after(1800, lambda: self.reader_started(process))
             except (OSError, ValueError) as exc:
@@ -928,9 +927,10 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Shicang.Favorites")
         except OSError:
             pass
-    if len(sys.argv) == 3 and sys.argv[1] == "--article-reader":
+    if sys.argv[1:2] == ["--article-reader"]:
         from article_reader import main as run_article_reader
-        run_article_reader(sys.argv[2])
+        run_article_reader()
+        sys.exit(0)
     if getattr(sys, "frozen", False):
         logging.basicConfig(filename=data_directory() / "shicang.log",
                             level=logging.INFO, encoding="utf-8")

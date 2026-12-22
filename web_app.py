@@ -1,8 +1,9 @@
 """Local WebView desktop bridge for the existing favorites services."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import time
 import uuid
 import webbrowser
 
-from article_reader import article_url, webview2_available, WEBVIEW2_DOWNLOAD
+from article_reader import article_url, reader_command, webview2_available, WEBVIEW2_DOWNLOAD
 from window_geometry import remember_window
 from library import Library, normalize, wechat_deletion_target
 from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
@@ -26,6 +27,8 @@ class DesktopAPI:
         self._job = {"running": False, "message": "本地收藏库已就绪", "revision": 0}
         self._database_path = None
         self._cipher_path = None
+        with self._library():
+            pass
 
     @contextmanager
     def _library(self):
@@ -49,7 +52,7 @@ class DesktopAPI:
         return wechat_deletion_target(row)
 
     def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True,
-                   wechat_deleted_only=False):
+                   wechat_deleted_only=False, read_status=''):
         for value in (start, end):
             if value and date.fromisoformat(value).isoformat() != value:
                 raise ValueError('请输入有效日期。')
@@ -57,13 +60,13 @@ class DesktopAPI:
             raise ValueError('开始日期不能晚于结束日期。')
         deleted = scope == '回收站'
         with self._library() as library:
-            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted, wechat_deleted_only)
-            scope_rows = library.query(deleted=deleted, wechat_deleted_only=wechat_deleted_only) if keyword or kind not in ('', '全部类型') or start or end else rows
+            rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted, wechat_deleted_only, read_status)
+            scope_rows = library.query(deleted=deleted, wechat_deleted_only=wechat_deleted_only) if keyword or kind not in ('', '全部类型') or start or end or read_status else rows
             labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
             items = []
             for row in rows:
                 target = self._delete_target(row)
-                items.append({**{key: row[key] for key in ('id', 'title', 'saved', 'kind', 'url', 'wechat_deleted')},
+                items.append({**{key: row[key] for key in ('id', 'title', 'saved', 'kind', 'url', 'wechat_deleted', 'read_status')},
                               'labels': self._tags(row), 'can_delete_wechat': bool(target),
                               'delete_account': target['account'] if target and target['id'].startswith('wechat-db:') else ''})
             counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
@@ -75,7 +78,7 @@ class DesktopAPI:
             row = library.db.execute('SELECT * FROM favorites WHERE id=?', (key,)).fetchone()
             if row is None:
                 return None
-            return {name: row[name] for name in ('id', 'title', 'body', 'url', 'saved', 'kind', 'tags', 'note', 'wechat_tags')}
+            return {name: row[name] for name in ('id', 'title', 'body', 'url', 'saved', 'kind', 'tags', 'note', 'wechat_tags', 'read_status')}
 
     def save(self, key, tags, note):
         with self._library() as library:
@@ -102,12 +105,12 @@ class DesktopAPI:
         with self._library() as library:
             return library.purge_trash(list(dict.fromkeys(keys)))
 
-    def open_article(self, url, external=False):
+    def open_article(self, url, external=False, key=None):
         url = article_url(url)
         if external:
             webbrowser.open(url)
             return
-        command = [sys.executable, '--article-reader', url] if getattr(sys, 'frozen', False) else [sys.executable, str(Path(__file__).with_name('article_reader.py')), url]
+        command = reader_command(url, self._database, key)
         subprocess.Popen(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def copy_link(self, url):
@@ -123,7 +126,10 @@ class DesktopAPI:
 
     def job_status(self):
         with self._lock:
-            return dict(self._job)
+            status = dict(self._job)
+        with closing(sqlite3.connect(self._database)) as database:
+            status['reading_revision'] = database.execute('SELECT revision FROM reading_revision WHERE id=1').fetchone()[0]
+        return status
 
     def _message(self, message):
         with self._lock:

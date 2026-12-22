@@ -92,6 +92,10 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
             if "database_missing" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN database_missing INTEGER NOT NULL DEFAULT 0")
+            if "read_status" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN read_status TEXT NOT NULL DEFAULT '待看'")
+            self.db.execute("CREATE TABLE IF NOT EXISTS reading_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")
+            self.db.execute("INSERT OR IGNORE INTO reading_revision VALUES (1, 0)")
             if "wechat_tags" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_tags TEXT NOT NULL DEFAULT ''")
                 for row in self.db.execute("SELECT id,raw FROM favorites").fetchall():
@@ -177,7 +181,7 @@ class Library:
         return urls
 
     def query(self, keyword="", kind="", start="", end="", ascending=False, deleted=False,
-              wechat_deleted_only=False):
+              wechat_deleted_only=False, read_status=""):
         conditions, args = ["deleted=?"], [int(deleted)]
         if deleted and wechat_deleted_only:
             conditions.append("wechat_deleted=1")
@@ -187,6 +191,11 @@ class Library:
         if kind:
             conditions.append("kind=?")
             args.append(kind)
+        if read_status:
+            if read_status not in ("已看", "待看"):
+                raise ValueError("无效的阅读状态。")
+            conditions.append("url<>'' AND read_status=?")
+            args.append(read_status)
         if start:
             conditions.append("saved>=?")
             args.append(start)
@@ -203,6 +212,22 @@ class Library:
     def edit(self, key, tags, note):
         with self.db:
             self.db.execute("UPDATE favorites SET tags=?,note=? WHERE id=?", (tags, note, key))
+
+    def get_read_status(self, key):
+        row = self.db.execute("SELECT read_status FROM favorites WHERE id=? AND url<>''", (key,)).fetchone()
+        return row["read_status"] if row else None
+
+    def set_read_status(self, key, status):
+        if status not in ("已看", "待看"):
+            raise ValueError("无效的阅读状态。")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            current = self.get_read_status(key)
+            if current is None:
+                raise ValueError("本地收藏不存在或没有原文链接。")
+            if current != status:
+                self.db.execute("UPDATE favorites SET read_status=? WHERE id=?", (status, key))
+                self.db.execute("UPDATE reading_revision SET revision=revision+1 WHERE id=1")
 
     def set_deleted(self, keys, deleted):
         with self.db:
