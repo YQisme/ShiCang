@@ -96,6 +96,10 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN read_status TEXT NOT NULL DEFAULT '待看'")
             self.db.execute("CREATE TABLE IF NOT EXISTS reading_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")
             self.db.execute("INSERT OR IGNORE INTO reading_revision VALUES (1, 0)")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS sort_preferences (
+                id INTEGER PRIMARY KEY, sort_column TEXT NOT NULL,
+                ascending INTEGER NOT NULL, type_ascending INTEGER NOT NULL)""")
+            self.db.execute("INSERT OR IGNORE INTO sort_preferences VALUES (1, 'date', 0, 1)")
             if "wechat_tags" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_tags TEXT NOT NULL DEFAULT ''")
                 for row in self.db.execute("SELECT id,raw FROM favorites").fetchall():
@@ -109,6 +113,18 @@ class Library:
             if "archived" in columns:
                 self.db.execute("UPDATE favorites SET archived=0 WHERE archived<>0")
             self.db.execute("DROP TABLE IF EXISTS cleared_favorites")
+
+    def get_sort_preferences(self):
+        row = self.db.execute("SELECT * FROM sort_preferences WHERE id=1").fetchone()
+        return {"column": row["sort_column"], "ascending": bool(row["ascending"]),
+                "type_ascending": bool(row["type_ascending"])}
+
+    def save_sort_preferences(self, column, ascending, type_ascending):
+        if column not in ("date", "type") or type(ascending) is not bool or type(type_ascending) is not bool:
+            raise ValueError("无效的排序方式。")
+        with self.db:
+            self.db.execute("UPDATE sort_preferences SET sort_column=?, ascending=?, type_ascending=? WHERE id=1",
+                            (column, int(ascending), int(type_ascending)))
 
     def ingest(self, rows):
         records = {record[0]: record for record in map(normalize, rows)}

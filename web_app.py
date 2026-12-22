@@ -6,6 +6,7 @@ import os
 import sqlite3
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -50,6 +51,14 @@ class DesktopAPI:
     @staticmethod
     def _delete_target(row):
         return wechat_deletion_target(row)
+
+    def get_sort_preferences(self):
+        with self._library() as library:
+            return library.get_sort_preferences()
+
+    def save_sort_preferences(self, column, ascending, type_ascending):
+        with self._library() as library:
+            library.save_sort_preferences(column, ascending, type_ascending)
 
     def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True,
                    wechat_deleted_only=False, read_status=''):
@@ -110,8 +119,18 @@ class DesktopAPI:
         if external:
             webbrowser.open(url)
             return
-        command = reader_command(url, self._database, key)
-        subprocess.Popen(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        with tempfile.TemporaryDirectory(prefix='shicang-reader-') as directory:
+            ready_file = Path(directory) / 'shown'
+            command = reader_command(url, self._database, key, ready_file)
+            process = subprocess.Popen(command, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if ready_file.is_file():
+                    return
+                if process.poll() is not None:
+                    raise RuntimeError('内置阅读器未能启动，请重试。')
+                time.sleep(.05)
+            raise RuntimeError('内置阅读窗口启动超时，请检查是否已打开。')
 
     def copy_link(self, url):
         import win32clipboard

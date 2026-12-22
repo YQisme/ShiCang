@@ -90,7 +90,7 @@ class App(tk.Tk):
         self.read_status = tk.StringVar(value="全部阅读状态")
         self.start = tk.StringVar()
         self.end = tk.StringVar()
-        self.sort = tk.StringVar(value="从旧到新")
+        self.sort = tk.StringVar(value="从旧到新" if self.library.get_sort_preferences()["ascending"] else "从新到旧")
         self.group_by = tk.StringVar(value="全部")
         self.scope = tk.StringVar(value="全部收藏")
         self.auto_page = tk.BooleanVar(value=True)
@@ -217,7 +217,7 @@ class App(tk.Tk):
             row=2, column=2, columnspan=3, sticky="w", pady=(3, 0))
         self.search.trace_add("write", lambda *_: self.refresh())
         self.kind.trace_add("write", lambda *_: self.refresh())
-        self.sort.trace_add("write", lambda *_: self.refresh())
+        self.sort.trace_add("write", self.change_sort)
         self.bind("<Return>", lambda event: self.refresh() if event.widget.winfo_class() == "TEntry" else None)
 
         footer = tk.Frame(main, bg=PAPER)
@@ -351,6 +351,11 @@ class App(tk.Tk):
         height = max(self.detail_canvas.winfo_height(), self.detail_content.winfo_reqheight())
         self.detail_canvas.itemconfigure(self.detail_window, width=width, height=height)
         self.detail_canvas.configure(scrollregion=(0, 0, width, height))
+
+    def change_sort(self, *_):
+        preferences = self.library.get_sort_preferences()
+        self.library.save_sort_preferences("date", self.sort.get() == "从旧到新", preferences["type_ascending"])
+        self.refresh()
 
     def refresh(self):
         try:

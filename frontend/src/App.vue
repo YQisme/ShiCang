@@ -11,10 +11,12 @@ const picked = ref(new Set()), current = ref(null), detail = ref(null), draft = 
 const status = ref('正在连接本地收藏库…'), running = ref(false), ready = ref(false), revision = ref(0)
 const wechatDeletedOnly = ref(false), showFilters = ref(false), dark = ref(localStorage.getItem('shicang-theme') === 'dark'), showDetail = ref(true)
 const showAlternatives = ref(false), alternativesMenu = ref(null)
+const openingReader = ref(false)
 const detailWidth = ref(38), contentGrid = ref(null)
 const groupStates = reactive({}), limits = reactive({}), dialog = ref(null), lastSelected = ref(null), flatLimit = ref(160)
 const form = reactive({title:'',url:'',kind:'链接',date:new Date().toLocaleDateString('sv-SE'),body:''})
 let pollTimer, searchTimer, queryVersion = 0, detailVersion = 0
+let sortSave = Promise.resolve(), connecting = false
 const nav = [{name:'全部收藏',icon:FolderHeart},{name:'回收站',icon:Trash2}]
 const kindIcons = {'链接':Link2,'文字':FileText,'笔记':BookOpen,'图片':Image,'视频':Video,'音乐':Music,'文件':File}
 const dirty = computed(() => detail.value && (draft.tags !== (detail.value.tags || '') || draft.note !== (detail.value.note || '')))
@@ -96,19 +98,34 @@ function selectRow(row,event,forceMulti=false) {
 }
 function openCollection(row,event) {
   if(event.ctrlKey || event.metaKey || event.shiftKey) return
+  openReader(row)
+}
+async function openReader(row) {
+  if(openingReader.value) return
   if(!row.url) { status.value='此收藏没有可打开的原文链接';return }
-  action('open_article',[row.url,false,row.id],'已打开内置阅读器',false)
+  openingReader.value=true
+  try {
+    await invoke('open_article',row.url,false,row.id)
+    status.value='已打开内置阅读器'
+  } catch(err) { error(err) }
+  finally { openingReader.value=false }
 }
 function toggleAll() { picked.value = allSelected.value ? new Set() : new Set(rows.value.map(r=>r.id)) }
 function sortDate() {
   if(sortColumn.value === 'date' || groupBy.value !== '全部') ascending.value = !ascending.value
   sortColumn.value = 'date'
   flatLimit.value = 160
+  saveSort()
 }
 function sortType() {
   if(sortColumn.value === 'type') typeAscending.value = !typeAscending.value
   sortColumn.value = 'type'
   flatLimit.value = 160
+  saveSort()
+}
+function saveSort() {
+  const preferences = [sortColumn.value, ascending.value, typeAscending.value]
+  sortSave = sortSave.then(() => invoke('save_sort_preferences',...preferences)).catch(error)
 }
 function switchScope(name) { scope.value = name; picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
 function filterWechatDeleted() { picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
@@ -126,7 +143,7 @@ async function sync(method,args=[]) { if(running.value)return;try{running.value=
 async function poll() { if(!api())return;try{const job=await invoke('job_status');running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;const changed=job.revision!==revision.value || job.reading_revision!==readingRevision.value;if(changed){revision.value=job.revision;readingRevision.value=job.reading_revision;await reload()}}catch(err){error(err)} }
 function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-theme',dark.value?'dark':'light')}
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
-function keyboard(event){ if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
+function keyboard(event){ if(openingReader.value)return;if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
 function deleteSelected(){if(scope.value==='回收站')action('set_deleted',[[...picked.value],false],'已恢复收藏');else confirmAction('移入回收站',`将选中的 ${picked.value.size} 条收藏移入本地回收站？`,'set_deleted',[[...picked.value],true],'已移入回收站')}
 async function startWechatDelete(){
   const targets=rows.value.filter(row=>picked.value.has(row.id)&&row.can_delete_wechat)
@@ -138,7 +155,20 @@ async function startWechatDelete(){
     dialog.value={type:'confirm',title:'同步删除微信收藏',text:`此操作会永久删除微信中的 ${targets.length} 条符合条件的原始收藏。${notice} 请先打开微信收藏页面。`,run:()=>sync('sync_delete',[targets.map(row=>row.id),currentAccount])}
   } catch(err) { error(err) }
 }
-async function connect(){if(ready.value||!api())return;ready.value=true;status.value='本地收藏库已就绪';await reload();await poll();pollTimer=setInterval(poll,600)}
+async function connect(){
+  if(ready.value||connecting||!api())return
+  connecting=true
+  status.value='本地收藏库已就绪'
+  try {
+    const preferences=await invoke('get_sort_preferences')
+    sortColumn.value=preferences.column
+    ascending.value=preferences.ascending
+    typeAscending.value=preferences.type_ascending
+  } catch(err) { error(err) }
+  ready.value=true
+  connecting=false
+  await reload();await poll();pollTimer=setInterval(poll,600)
+}
 watch([search,kind,ascending,readStatus],()=>{clearTimeout(searchTimer);searchTimer=setTimeout(reload,180)})
 watch(groupBy,()=>{flatLimit.value=160})
 onMounted(()=>{window.addEventListener('pywebviewready',connect);window.addEventListener('keydown',keyboard);window.addEventListener('click',closeAlternatives);connect()})
@@ -186,10 +216,15 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
           </div>
         </section>
         <div v-if="showDetail" class="resize-handle" role="separator" aria-label="拖动调整详情宽度" @pointerdown="resizePanel"></div>
-        <aside v-if="showDetail" class="detail-panel"><div class="detail-head"><BookOpen :size="18"/><span>收藏详情</span></div><div v-if="!detail" class="empty detail-empty"><BookOpen :size="44" :stroke-width="1.2"/><strong>选择一条收藏</strong><span>在左侧列表查看原文、标签与备注</span></div><template v-else><div class="detail-scroll"><div class="detail-type"><component :is="kindIcons[detail.kind]||File" :size="16"/>{{detail.kind}}</div><h2>{{detail.title}}</h2><p class="muted text-xs">{{detail.saved||'未知日期'}}</p><div v-if="detail.url" class="link-card"><div class="section-label">原文链接</div><div class="url-line"><Link2 :size="16"/><span>{{detail.url}}</span><button class="icon-btn" title="复制链接" @click="action('copy_link',[detail.url],'已复制链接',false)"><Copy :size="16"/></button></div><div class="flex gap-2 mt-3"><button class="btn primary flex-1 justify-center" @click="action('open_article',[detail.url,false,detail.id],'已打开内置阅读器',false)"><BookOpen :size="16"/>内置打开</button><button class="btn secondary flex-1 justify-center" @click="action('open_article',[detail.url,true],'已打开浏览器',false)"><ExternalLink :size="16"/>浏览器打开</button></div></div><div class="section-label mt-5">收藏内容</div><p class="body-text">{{detail.body||'此收藏暂无可预览内容。'}}</p><div class="editor"><div class="section-label">微信标签</div><p class="muted text-sm mt-1">{{detail.wechat_tags||'无标签'}}</p><label>我的标签<input v-model="draft.tags" placeholder="用逗号分隔标签"/></label><label>我的备注<textarea v-model="draft.note" rows="4" placeholder="记录你的想法"></textarea></label></div></div><div class="detail-footer"><span class="muted text-xs">{{dirty?'有未保存的修改':'修改会保存在本地'}}</span><button class="btn primary" @click="saveDetail">保存标签与备注</button></div></template></aside>
+        <aside v-if="showDetail" class="detail-panel"><div class="detail-head"><BookOpen :size="18"/><span>收藏详情</span></div><div v-if="!detail" class="empty detail-empty"><BookOpen :size="44" :stroke-width="1.2"/><strong>选择一条收藏</strong><span>在左侧列表查看原文、标签与备注</span></div><template v-else><div class="detail-scroll"><div class="detail-type"><component :is="kindIcons[detail.kind]||File" :size="16"/>{{detail.kind}}</div><h2>{{detail.title}}</h2><p class="muted text-xs">{{detail.saved||'未知日期'}}</p><div v-if="detail.url" class="link-card"><div class="section-label">原文链接</div><div class="url-line"><Link2 :size="16"/><span>{{detail.url}}</span><button class="icon-btn" title="复制链接" @click="action('copy_link',[detail.url],'已复制链接',false)"><Copy :size="16"/></button></div><div class="flex gap-2 mt-3"><button class="btn primary flex-1 justify-center" @click="openReader(detail)" :disabled="openingReader"><BookOpen :size="16"/>内置打开</button><button class="btn secondary flex-1 justify-center" @click="action('open_article',[detail.url,true],'已打开浏览器',false)"><ExternalLink :size="16"/>浏览器打开</button></div></div><div class="section-label mt-5">收藏内容</div><p class="body-text">{{detail.body||'此收藏暂无可预览内容。'}}</p><div class="editor"><div class="section-label">微信标签</div><p class="muted text-sm mt-1">{{detail.wechat_tags||'无标签'}}</p><label>我的标签<input v-model="draft.tags" placeholder="用逗号分隔标签"/></label><label>我的备注<textarea v-model="draft.note" rows="4" placeholder="记录你的想法"></textarea></label></div></div><div class="detail-footer"><span class="muted text-xs">{{dirty?'有未保存的修改':'修改会保存在本地'}}</span><button class="btn primary" @click="saveDetail">保存标签与备注</button></div></template></aside>
       </div>
       <footer class="statusbar"><span class="status-dot" :class="{busy:running}"></span><span>{{status}}</span></footer>
     </main>
+    <Transition name="reader-transition">
+      <div v-if="openingReader" class="reader-opening-backdrop" role="status" aria-live="polite">
+        <div class="reader-opening-card"><LoaderCircle class="reader-opening-spinner" :size="30"/><span>正在打开文章…</span></div>
+      </div>
+    </Transition>
     <div v-if="dialog" class="modal-backdrop" @click.self="dialog=null"><section class="modal"><div class="modal-title"><h2>{{dialog.title}}</h2><button class="icon-btn" @click="dialog=null"><X :size="21"/></button></div><template v-if="dialog.type==='manual'"><label>标题<input v-model="form.title"/></label><label>原文链接<input v-model="form.url" placeholder="https://"/></label><div class="grid grid-cols-2 gap-3"><label>收藏类型<select v-model="form.kind"><option>链接</option><option>文字</option><option>笔记</option><option>图片</option><option>其他</option></select></label><label>收藏日期<input type="date" v-model="form.date"/></label></div><label>收藏内容<textarea v-model="form.body" rows="4"/></label><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn primary" @click="saveManual">添加收藏</button></div></template><template v-else><p class="muted leading-relaxed">{{dialog.text}}</p><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn danger-solid" @click="acceptDialog">确认</button></div></template></section></div>
   </div>
 </template>

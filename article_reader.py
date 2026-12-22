@@ -39,12 +39,78 @@ def article_url(value):
     return url
 
 
-def reader_command(url, database, key):
+def reader_command(url, database, key, ready_file=None):
     command = [sys.executable, '--article-reader'] if getattr(sys, 'frozen', False) else [sys.executable, str(Path(__file__).resolve())]
     command.append(url)
     if key:
         command.extend(['--database', str(Path(database).resolve()), '--item-id', key])
+    if ready_file is not None:
+        command.extend(['--ready-file', str(ready_file)])
     return command
+
+
+def show_page_loading(window):
+    """Display an animated native loading card until the first article loads."""
+    from System import Action
+    from System.Drawing import Color, Font, Rectangle
+    from System.Windows.Forms import Label, Panel, ProgressBar, ProgressBarStyle, Timer
+    from System.Drawing import ContentAlignment
+
+    form = window.native
+    panel = Panel()
+    panel.BackColor = Color.White
+    label = Label()
+    label.Text = "正在加载文章…"
+    label.ForeColor = Color.FromArgb(33, 60, 53)
+    font = Font("Microsoft YaHei UI", 11)
+    label.Font = font
+    label.TextAlign = ContentAlignment.MiddleCenter
+    bar = ProgressBar()
+    bar.Style = ProgressBarStyle.Marquee
+    bar.MarqueeAnimationSpeed = 25
+    panel.Controls.Add(label)
+    panel.Controls.Add(bar)
+    timer = Timer()
+    timer.Interval = 30000
+
+    def layout(*_):
+        if panel.IsDisposed:
+            return
+        area = form.webview.Bounds
+        scale = form.DeviceDpi / 96
+        width, height = round(230 * scale), round(90 * scale)
+        panel.Bounds = Rectangle(area.Left + (area.Width - width) // 2,
+                                 area.Top + (area.Height - height) // 2, width, height)
+        label.Bounds = Rectangle(0, round(12 * scale), width, round(35 * scale))
+        bar.Bounds = Rectangle(round(25 * scale), round(57 * scale), width - round(50 * scale), round(8 * scale))
+        panel.BringToFront()
+
+    def hide(*_):
+        if panel.IsDisposed or form.IsDisposed:
+            return
+        if form.InvokeRequired:
+            try:
+                form.BeginInvoke(Action(hide))
+            except Exception:
+                pass
+            return
+        panel.Dispose()
+
+    def dispose_resources(*_):
+        timer.Stop()
+        timer.Dispose()
+        font.Dispose()
+
+    form.Controls.Add(panel)
+    panel.Disposed += dispose_resources
+    form.ClientSizeChanged += layout
+    form.Shown += layout
+    timer.Tick += hide
+    window.events.loaded += hide
+    layout()
+    timer.Start()
+    if window.events.loaded.is_set():
+        hide()
 
 
 def floating_reading_controls(window, get_status, mark):
@@ -132,7 +198,7 @@ def floating_reading_controls(window, get_status, mark):
     return refresh
 
 
-def main(initial_url=None, database=None, item_id=None):
+def main(initial_url=None, database=None, item_id=None, ready_file=None):
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Shicang.Reader")
     except OSError:
@@ -153,8 +219,10 @@ def main(initial_url=None, database=None, item_id=None):
         parser.add_argument('url', nargs='?')
         parser.add_argument('--database', type=Path)
         parser.add_argument('--item-id')
+        parser.add_argument('--ready-file', type=Path)
         args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ['--article-reader'] else sys.argv[1:])
         initial_url, database, item_id = args.url or sys.stdin.readline().strip(), args.database, args.item_id
+        ready_file = args.ready_file
     initial_url = article_url(initial_url)
     if not webview2_available():
         raise RuntimeError("缺少 Microsoft Edge WebView2 Runtime")
@@ -234,6 +302,15 @@ def main(initial_url=None, database=None, item_id=None):
     ]
     if read_status:
         window.events.before_show += attach_reading_controls
+    window.events.before_show += lambda: show_page_loading(window)
+    if ready_file is not None:
+        def notify_shown():
+            try:
+                Path(ready_file).touch()
+            except OSError:
+                pass  # The parent may have stopped waiting.
+
+        window.events.shown += notify_shown
     window.events.loaded += update_title
     icon = Path(__file__).resolve().parent / "assets" / "reader.ico"
     webview.start(gui="edgechromium", private_mode=True, menu=menu,
