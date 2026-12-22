@@ -18,7 +18,7 @@ import webbrowser
 from library import Library, normalize, wechat_deletion_target
 from article_reader import WEBVIEW2_DOWNLOAD, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
-from wechat_db import capture_database, database_candidates, cipher_candidates
+from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
 
 
 ROOT = Path(__file__).resolve().parent
@@ -821,7 +821,7 @@ class App(tk.Tk):
                 records = capture_database(database, cipher, lambda count: self.results.put(("db_progress", count)))
                 library = Library(data_directory() / "favorites.sqlite3")
                 try:
-                    totals = library.ingest(records)
+                    totals = library.ingest_database(records, database_account(database))
                 finally:
                     library.db.close()
                 links = sum(bool(row.get("url")) for row in records)
@@ -860,10 +860,10 @@ class App(tk.Tk):
                 current = self.records.get(self.current)
                 editing = current and (self.tags.get() != current["tags"] or
                                        self.note.get("1.0", "end-1c") != current["note"])
-                added, updated, total = totals
+                added, updated, total, moved = totals
                 if not editing:
                     self.refresh()
-                self.status.set(f"数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条。")
+                self.status.set(f"数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，移入回收站 {moved} 条，原文链接 {links} 条。")
                 if tagged is None:
                     self.status.set(self.status.get() + " 当前标签表无法读取，保留已导入标签。")
                 else:

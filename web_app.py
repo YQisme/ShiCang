@@ -13,7 +13,7 @@ import webbrowser
 
 from article_reader import article_url, webview2_available, WEBVIEW2_DOWNLOAD
 from library import Library, normalize, wechat_deletion_target
-from wechat_db import capture_database, database_candidates, cipher_candidates
+from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 
 
@@ -179,11 +179,11 @@ class DesktopAPI:
         def operation():
             rows = capture_database(database, cipher, lambda n: self._message(f'后台读取数据库，已获取 {n} 条收藏…'))
             with self._library() as library:
-                added, updated, total = library.ingest(rows)
+                added, updated, total, moved = library.ingest_database(rows, database_account(database))
             links = sum(bool(row.get('url')) for row in rows)
             tagged = sum(bool(row.get('wechat_tags')) for row in rows)
             tags = f'，含微信标签 {tagged} 条' if all('wechat_tags' in row for row in rows) else '，当前标签表不可读取'
-            return f'数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，原文链接 {links} 条{tags}。'
+            return f'数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，移入回收站 {moved} 条，原文链接 {links} 条{tags}。'
         return self._start(operation, message='正在后台验证微信数据库…')
 
     def sync_window(self, automatic=True, links=True):

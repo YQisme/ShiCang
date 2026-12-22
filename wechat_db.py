@@ -164,6 +164,10 @@ def read_snapshot(database, dll_path, key, salt, account, progress=None):
             dll.sqlite3_close(db)
 
 
+def database_account(database):
+    return Path(database).parent.parent.parent.name
+
+
 def capture_database(database, dll_path, progress=None):
     from wechat_db_key import favorite_key
     database, dll_path = Path(database), Path(dll_path)
@@ -172,7 +176,7 @@ def capture_database(database, dll_path, progress=None):
     if dll_path.name.lower() != 'sqlcipher.dll' or not dll_path.is_file():
         raise ValueError('请选择 DB Browser for SQLCipher 自带的 sqlcipher.dll。')
     key, salt = favorite_key(database)
-    account = database.parent.parent.parent.name
+    account = database_account(database)
     with tempfile.TemporaryDirectory(prefix='shicang-favorites-') as temp:
         copy = snapshot(database, Path(temp))
         return read_snapshot(copy, dll_path, key, salt, account, progress)

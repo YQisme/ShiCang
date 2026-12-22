@@ -90,6 +90,8 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
             if "wechat_deleted" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
+            if "database_missing" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN database_missing INTEGER NOT NULL DEFAULT 0")
             if "wechat_tags" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_tags TEXT NOT NULL DEFAULT ''")
                 for row in self.db.execute("SELECT id,raw FROM favorites").fetchall():
@@ -106,30 +108,63 @@ class Library:
 
     def ingest(self, rows):
         records = {record[0]: record for record in map(normalize, rows)}
-        added = updated = 0
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            for record in records.values():
-                existing = self.db.execute(
-                    "SELECT raw FROM favorites WHERE id=?", (record[0],)).fetchone()
-                source = json.loads(record[-1])
-                if existing and "wechat_tags" not in source:
-                    previous = json.loads(existing["raw"])
-                    if isinstance(previous.get("wechat_tags"), list):
-                        source["wechat_tags"] = previous["wechat_tags"]
-                        record = (*record[:-1], json.dumps(source, ensure_ascii=False, sort_keys=True))
-                if existing is None:
-                    added += 1
-                elif existing["raw"] != record[-1]:
-                    updated += 1
-                self.db.execute("""INSERT INTO favorites(id,title,body,url,saved,kind,raw)
-                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title, body=excluded.body,
-                    url=COALESCE(NULLIF(excluded.url,''),favorites.url),
-                    saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0""", record)
-                if "wechat_tags" in source:
-                    self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
-                                    (", ".join(source["wechat_tags"]), record[0]))
+            return self._ingest_records(records)
+
+    def ingest_database(self, rows, account):
+        # A successful full snapshot is authoritative only for this account's
+        # database-source records, including an empty favorites database.
+        if not account:
+            raise ValueError("无法识别微信收藏数据库账号。")
+        records = {}
+        for row in rows:
+            if row.get("account") != account or not str(row.get("id", "")).startswith("wechat-db:"):
+                raise ValueError("微信数据库收藏记录的来源账号不一致。")
+            record = normalize(row)
+            records[record[0]] = record
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            added, updated, total = self._ingest_records(records)
+            missing = []
+            moved = 0
+            for row in self.db.execute("SELECT id,raw,deleted,wechat_deleted FROM favorites"):
+                if row["id"] in records or (row["deleted"] and row["wechat_deleted"]):
+                    continue
+                source = json.loads(row["raw"])
+                if source.get("account") == account and str(source.get("id", "")).startswith("wechat-db:"):
+                    missing.append((row["id"],))
+                    moved += not row["deleted"]
+            self.db.executemany("""UPDATE favorites SET
+                database_missing=CASE WHEN deleted=0 THEN 1 ELSE database_missing END,
+                deleted=1, wechat_deleted=1 WHERE id=?""", missing)
+            return added, updated, total, moved
+
+    def _ingest_records(self, records):
+        added = updated = 0
+        for record in records.values():
+            existing = self.db.execute(
+                "SELECT raw,database_missing FROM favorites WHERE id=?", (record[0],)).fetchone()
+            source = json.loads(record[-1])
+            if existing and "wechat_tags" not in source:
+                previous = json.loads(existing["raw"])
+                if isinstance(previous.get("wechat_tags"), list):
+                    source["wechat_tags"] = previous["wechat_tags"]
+                    record = (*record[:-1], json.dumps(source, ensure_ascii=False, sort_keys=True))
+            if existing is None:
+                added += 1
+            elif existing["raw"] != record[-1] or existing["database_missing"]:
+                updated += 1
+            self.db.execute("""INSERT INTO favorites(id,title,body,url,saved,kind,raw)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title, body=excluded.body,
+                url=COALESCE(NULLIF(excluded.url,''),favorites.url),
+                saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0,
+                deleted=CASE WHEN favorites.database_missing=1 THEN 0 ELSE favorites.deleted END,
+                database_missing=0""", record)
+            if "wechat_tags" in source:
+                self.db.execute("UPDATE favorites SET wechat_tags=? WHERE id=?",
+                                (", ".join(source["wechat_tags"]), record[0]))
         return added, updated, len(records)
 
     def known_article_urls(self):
@@ -171,7 +206,7 @@ class Library:
 
     def set_deleted(self, keys, deleted):
         with self.db:
-            self.db.executemany("UPDATE favorites SET deleted=? WHERE id=?",
+            self.db.executemany("UPDATE favorites SET deleted=?, database_missing=0 WHERE id=?",
                                 [(int(deleted), key) for key in keys])
 
     def trash_count(self):
