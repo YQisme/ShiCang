@@ -4,7 +4,7 @@ import { ArrowDownUp, BookOpen, CalendarDays, ChevronDown, ChevronRight, Copy, D
 import logo from '../../assets/logo-48.png'
 
 const api = () => window.pywebview?.api
-const scope = ref('全部收藏'), search = ref(''), kind = ref(''), start = ref(''), end = ref(''), ascending = ref(true), groupBy = ref('全部')
+const scope = ref('全部收藏'), search = ref(''), kind = ref(''), start = ref(''), end = ref(''), ascending = ref(false), groupBy = ref('全部')
 const sortColumn = ref('date'), typeAscending = ref(true)
 const rows = ref([]), kinds = ref([]), labels = ref([]), counts = ref({'全部收藏':0,'回收站':0})
 const picked = ref(new Set()), current = ref(null), detail = ref(null), draft = reactive({tags:'',note:''})
