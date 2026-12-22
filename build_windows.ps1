@@ -19,6 +19,7 @@ try {
     $pythonArgs = @("-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
         "--name", "Shicang", "--icon", (Join-Path $project "assets\logo.ico"),
         "--add-data", ((Join-Path $project "assets\logo.ico") + ":assets"),
+        "--add-data", ((Join-Path $project "assets\reader.ico") + ":assets"),
         "--add-data", ((Join-Path $project "assets\logo-48.png") + ":assets"),
         "--add-data", ((Join-Path $project "build\web-ui") + ":web-ui"),
         "--hidden-import", "comtypes.gen",

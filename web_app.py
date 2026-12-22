@@ -12,6 +12,7 @@ import uuid
 import webbrowser
 
 from article_reader import article_url, webview2_available, WEBVIEW2_DOWNLOAD
+from window_geometry import remember_window
 from library import Library, normalize, wechat_deletion_target
 from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
@@ -232,4 +233,5 @@ def launch(database):
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = True
     api._window = webview.create_window('拾藏 · 微信收藏管理', str(ui), js_api=api,
                                         width=1440, height=900, min_size=(1000, 650), text_select=True)
+    remember_window(api._window, 'main')
     webview.start(gui='edgechromium', private_mode=True, icon=str(root / 'assets' / 'logo.ico'))

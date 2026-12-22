@@ -1,9 +1,12 @@
 """拾藏内置阅读器，使用 Windows WebView2 运行时。"""
 import sys
+import ctypes
 from pathlib import Path
 from urllib.parse import urlsplit
 import webbrowser
 import winreg
+
+from window_geometry import remember_window
 
 
 WEBVIEW2_DOWNLOAD = "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"
@@ -33,6 +36,10 @@ def article_url(value):
 
 
 def main(initial_url=None):
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Shicang.Reader")
+    except OSError:
+        pass
     # Developers may install the reader dependencies into the ignored
     # build directory. A bundled application already includes them.
     if not getattr(sys, "frozen", False):
@@ -53,6 +60,7 @@ def main(initial_url=None):
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     window = webview.create_window("拾藏 · 文章阅读", initial_url, width=1060, height=790,
                                    min_size=(680, 480), text_select=True, zoomable=True)
+    remember_window(window, "reader")
 
     def current_url():
         try:
@@ -83,7 +91,7 @@ def main(initial_url=None):
         MenuAction("浏览器打开", lambda: webbrowser.open(current_url())),
     ]
     window.events.loaded += update_title
-    icon = Path(__file__).resolve().parent / "assets" / "logo.ico"
+    icon = Path(__file__).resolve().parent / "assets" / "reader.ico"
     webview.start(gui="edgechromium", private_mode=True, menu=menu,
                   icon=str(icon) if icon.is_file() else None)
 

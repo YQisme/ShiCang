@@ -284,6 +284,7 @@ class App(tk.Tk):
         self.table.bind("<Control-A>", self.select_all)
         self.table.bind("<Escape>", self.clear_selection)
         self.table.bind("<Button-1>", self.click_selection)
+        self.table.bind("<Double-Button-1>", self.open_selected_link)
         self.detail_canvas = tk.Canvas(detail_panel, background=SURFACE, highlightthickness=0, borderwidth=0)
         detail_scroll = ttk.Scrollbar(detail_panel, orient="vertical", command=self.detail_canvas.yview)
         self.detail_canvas.configure(yscrollcommand=detail_scroll.set)
@@ -530,8 +531,16 @@ class App(tk.Tk):
             self.refresh()
             self.status.set("已保存标签与备注")
 
-    def open_link(self):
-        row = self.records.get(self.current)
+    def open_selected_link(self, event):
+        if self.table.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        key = self.item_records.get(self.table.identify_row(event.y))
+        if key:
+            self.open_link(key)
+            return "break"
+
+    def open_link(self, key=None):
+        row = self.records.get(key or self.current)
         if row and row["url"].lower().startswith(("http://", "https://")):
             frozen = getattr(sys, "frozen", False)
             try:
