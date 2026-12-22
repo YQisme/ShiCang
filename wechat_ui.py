@@ -470,26 +470,57 @@ class ArticleLinks:
         if not self._foreground():
             raise ValueError("微信收藏窗口不在前台。")
 
-        def controls(control_type, predicate):
-            window = self.automation.ElementFromHandle(self.gui.GetForegroundWindow())
-            condition = self.automation.CreatePropertyCondition(
-                self.uia.UIA_ControlTypePropertyId, control_type)
-            found = window.FindAll(self.uia.TreeScope_Subtree, condition)
-            return [element for element in (found.GetElement(i) for i in range(found.Length))
-                    if element.CurrentProcessId == self.pid and not element.CurrentIsOffscreen
-                    and element.CurrentIsEnabled and predicate(element)]
+        def controls(control_type, predicate, container):
+            condition = self.automation.CreateAndCondition(
+                self.automation.CreatePropertyCondition(self.uia.UIA_ControlTypePropertyId, control_type),
+                self.automation.CreatePropertyCondition(self.uia.UIA_ProcessIdPropertyId, self.pid))
+            found = container.FindAll(self.uia.TreeScope_Subtree, condition)
+            elements = []
+            for index in range(found.Length):
+                element = found.GetElement(index)
+                rect = element.CurrentBoundingRectangle
+                if (not element.CurrentIsOffscreen and element.CurrentIsEnabled
+                        and rect.right > rect.left and rect.bottom > rect.top and predicate(element)
+                        and not any(self.automation.CompareElements(element, other) for other in elements)):
+                    elements.append(element)
+            return elements
 
         def search_control(element):
             label = " ".join((element.CurrentName or "", element.CurrentAutomationId or "",
                               element.CurrentHelpText or "")).casefold()
             return "search" in label or "搜索" in label or "搜寻" in label
 
+        # Locate the search box from the Favorites category list. Searching the
+        # entire foreground HWND can include chat searches or miss the Qt pane.
+        categories = controls(self.uia.UIA_ListControlTypeId,
+                              lambda element: element.CurrentAutomationId == "fav_category_list", self.root)
+        if len(categories) != 1:
+            raise ValueError("无法唯一识别微信收藏分类区域，请打开全部收藏。")
+        walker = self.automation.ControlViewWalker
+        ancestors = []
+        container = walker.GetParentElement(categories[0])
+        while container and container.CurrentProcessId == self.pid:
+            ancestors.append(container)
+            if container.CurrentControlType == self.uia.UIA_WindowControlTypeId:
+                break
+            container = walker.GetParentElement(container)
+        if not ancestors:
+            raise ValueError("无法定位微信收藏搜索区域。")
+        window = ancestors[-1]
+
+        def search_controls(control_type):
+            for container in ancestors:
+                matches = controls(control_type, search_control, container)
+                if matches:
+                    return matches
+            return []
+
         def search_edits():
-            return controls(self.uia.UIA_EditControlTypeId, search_control)
+            return search_controls(self.uia.UIA_EditControlTypeId)
 
         edits = search_edits()
         if not edits:
-            buttons = controls(self.uia.UIA_ButtonControlTypeId, search_control)
+            buttons = search_controls(self.uia.UIA_ButtonControlTypeId)
             if len(buttons) == 1:
                 buttons[0].GetCurrentPattern(self.uia.UIA_InvokePatternId).QueryInterface(
                     self.uia.IUIAutomationInvokePattern).Invoke()
@@ -508,9 +539,18 @@ class ArticleLinks:
 
         def result_lists():
             lists = controls(self.uia.UIA_ListControlTypeId, lambda element:
-                             search_control(element) or element.CurrentAutomationId == "fav_detail_list")
-            search_lists = [element for element in lists if search_control(element)]
-            return search_lists or lists
+                             element.CurrentAutomationId == "fav_detail_list" or search_control(element), window)
+            detail_lists = [element for element in lists if element.CurrentAutomationId == "fav_detail_list"]
+            return detail_lists or lists
+
+        def no_results():
+            texts = controls(self.uia.UIA_TextControlTypeId, lambda element: True, window)
+            labels = [(element.CurrentName or "").strip() for element in texts]
+            heading = any(label.rstrip('"”') in (f'Search results for "{title}', f'“{title}”的搜索结果',
+                                                    f'搜索“{title}”的结果') for label in labels)
+            empty = any(label.casefold() in ("no results found", "no results", "未找到相关结果", "无搜索结果", "没有搜索结果")
+                        for label in labels)
+            return heading and empty
 
         def names(element):
             condition = self.automation.CreatePropertyCondition(
@@ -524,6 +564,7 @@ class ArticleLinks:
         value.SetValue(title)
         stable = 0
         last = None
+        last_empty = False
         for attempt in range(30):
             time.sleep(0.2)
             if not self._foreground() or value.CurrentValue != title:
@@ -535,8 +576,16 @@ class ArticleLinks:
                     self.api.keybd_event(self.con.VK_RETURN, 0, self.con.KEYEVENTF_KEYUP, 0)
             lists = result_lists()
             if len(lists) != 1:
-                stable = 0
+                empty = not lists and no_results()
+                stable = stable + 1 if empty and last_empty else 0
+                last_empty = empty
+                if empty and stable >= 4:
+                    return None
+                last = None
                 continue
+            if last_empty:
+                stable = 0
+                last_empty = False
             result = lists[0]
             current = names(result)
             # Weixin names fav_detail_list after the active search query.
@@ -1043,6 +1092,8 @@ def search_deletions(targets, account, actions, visible_names, uia, progress=Non
         restore_cursor = None
         try:
             results = actions.search_favorites(title)
+            if results is None:
+                continue
             names = visible_names(results)
             if not names:
                 continue
@@ -1123,6 +1174,12 @@ def capture_favorites(progress=None, max_pages=3000, automatic=True, links=True,
         condition = automation.CreatePropertyCondition(
             uia.UIA_AutomationIdPropertyId, "fav_detail_list")
         favorites = root.FindFirst(uia.TreeScope_Subtree, condition)
+        if not favorites and (account_only or deletion_targets is not None):
+            # An empty Favorites search hides the detail list completely.
+            # The category sidebar still identifies the active Favorites pane;
+            # search_favorites will acquire the actual detail list before use.
+            favorites = root.FindFirst(uia.TreeScope_Subtree, automation.CreatePropertyCondition(
+                uia.UIA_AutomationIdPropertyId, "fav_category_list"))
         if not favorites:
             raise ValueError("请先在电脑微信中打开「收藏 → 全部收藏」，保持微信窗口打开，然后重新同步。")
 
