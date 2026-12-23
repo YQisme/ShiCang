@@ -118,6 +118,7 @@ input[type=checkbox] { accent-color:var(--green); width:15px;height:15px; }
 .modal{width:min(500px,90vw);padding:24px;border:1px solid var(--line);background:var(--panel);border-radius:15px;box-shadow:0 18px 60px #172b2740;}
 .modal-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;}
 .modal-title h2{font-size:20px;font-weight:700;}
+.modal>p{white-space:pre-line;}
 .modal-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:20px;}
 ::-webkit-scrollbar{width:8px;height:8px;}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:12px;}

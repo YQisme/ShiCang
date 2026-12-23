@@ -146,15 +146,25 @@ function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-them
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
 function keyboard(event){ if(openingReader.value)return;if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
 function deleteSelected(){if(scope.value==='回收站')action('set_deleted',[[...picked.value],false],'已恢复收藏');else confirmAction('移入回收站',`将选中的 ${picked.value.size} 条收藏移入本地回收站？`,'set_deleted',[[...picked.value],true],'已移入回收站')}
-async function startWechatDelete(){
+function startWechatDelete(){
   const targets=rows.value.filter(row=>picked.value.has(row.id)&&row.can_delete_wechat)
   const accounts=[...new Set(targets.map(row=>row.delete_account).filter(Boolean))]
   if(accounts.length>1){status.value='请一次只选择同一个微信数据库账号的收藏。';return}
-  try {
-    const currentAccount=accounts.length?await invoke('current_wechat_account'):null
-    const notice=accounts.length?` 数据库来源：${accounts[0]}。当前微信账号：${currentAccount}。请确认两者属于同一个账号。`:''
-    dialog.value={type:'confirm',title:'同步删除微信收藏',text:`此操作会永久删除微信中的 ${targets.length} 条符合条件的原始收藏。${notice} 请先打开微信收藏页面。`,run:()=>sync('sync_delete',[targets.map(row=>row.id),currentAccount])}
-  } catch(err) { error(err) }
+  const ids=targets.map(row=>row.id)
+  const instructions=`请先在电脑版微信中手动打开「收藏 → 全部收藏」。\n如果已经停留在收藏页面，无需重新点击。\n\n确认后，拾藏将自动搜索标题并同步删除微信中的 ${targets.length} 条符合条件的原始收藏。此操作会永久删除微信收藏，请在同步期间保持微信收藏页面打开，避免操作鼠标和键盘。`
+  const showInstructions=(message='')=>{
+    dialog.value={type:'confirm',title:'同步删除微信收藏',text:message?`${instructions}\n\n${message}`:instructions,run:async()=>{
+      try {
+        const currentAccount=await invoke('current_wechat_account')
+        if(accounts.length){
+          dialog.value={type:'confirm',title:'确认微信账号',text:`数据库来源：${accounts[0]}\n当前微信账号：${currentAccount}\n请确认两者属于同一个账号，并永久删除 ${ids.length} 条符合条件的微信收藏。`,run:()=>sync('sync_delete',[ids,currentAccount])}
+        }else{
+          await sync('sync_delete',[ids,null])
+        }
+      }catch(err){error(err);showInstructions(status.value)}
+    }}
+  }
+  showInstructions()
 }
 async function connect(){
   if(ready.value||connecting||!api())return

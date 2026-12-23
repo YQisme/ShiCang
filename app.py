@@ -649,25 +649,32 @@ class App(tk.Tk):
         if not targets:
             return
         database_accounts = sorted({row['account'] for row in targets.values() if row['id'].startswith('wechat-db:')})
-        confirmed_account = None
-        if database_accounts:
-            if len(database_accounts) != 1:
-                self.status.set('请一次只选择同一个微信数据库账号的收藏。')
-                return
-            try:
-                confirmed_account = current_wechat_account()
-            except Exception as exc:
-                self.status.set(str(exc))
-                return
-        account_notice = (f"\n数据库来源：{database_accounts[0]}\n当前微信账号：{confirmed_account}\n请确认两者一致。"
-                          if database_accounts else "")
+        if len(database_accounts) > 1:
+            self.status.set('请一次只选择同一个微信数据库账号的收藏。')
+            return
         if not messagebox.askyesno(
                 "同步删除微信收藏",
-                f"确定按标题搜索并从微信原始收藏中删除选中的 {len(targets)} 条收藏？\n"
-                "这会永久删除微信收藏。工具会核对并自动点击微信确认框中的删除按钮。"
-                "手动添加的收藏将在当前登录的微信账号中按标题匹配。" + account_notice,
+                "请先在电脑版微信中手动打开「收藏 → 全部收藏」。\n"
+                "如果已经停留在收藏页面，无需重新点击。\n\n"
+                f"确认后，拾藏将自动搜索标题并同步删除微信中的 {len(targets)} 条符合条件的原始收藏。\n"
+                "此操作会永久删除微信收藏，请在同步期间保持微信收藏页面打开，避免操作鼠标和键盘。",
                 parent=self):
             return
+        try:
+            current_account = current_wechat_account()
+        except Exception as exc:
+            self.status.set(str(exc))
+            messagebox.showwarning("无法识别微信收藏页面", str(exc), parent=self)
+            return
+        confirmed_account = None
+        if database_accounts:
+            confirmed_account = current_account
+            if not messagebox.askyesno(
+                    "确认微信账号",
+                    f"数据库来源：{database_accounts[0]}\n当前微信账号：{confirmed_account}\n"
+                    f"请确认两者属于同一个账号，并永久删除 {len(targets)} 条符合条件的微信收藏。",
+                    parent=self):
+                return
         self.sync_button.config(state="disabled")
         self.db_sync_button.config(state="disabled")
         self.sync_delete_button.config(state="disabled")
