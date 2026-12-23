@@ -1028,6 +1028,12 @@ def matching_titles(names, title, account):
     return matches
 
 
+def favorite_search_query(title):
+    """Use a literal title segment when Weixin cannot search across a pipe."""
+    segments = [part.strip() for part in re.split(r"[|｜]", title)]
+    return max(segments, key=len) or title
+
+
 def scan_deletions(key, title, account, visible_names, actions, wheel, scroll, uia,
                    max_pages=3000):
     """Find a unique visible exact title within the search results."""
@@ -1095,7 +1101,10 @@ def search_deletions(targets, account, actions, visible_names, uia, progress=Non
             continue
         restore_cursor = None
         try:
-            results = actions.search_favorites(title)
+            # A pipe in the full title can cause Weixin search to miss the item.
+            # Only the search query is shortened; matching and confirmation
+            # still use the complete original title, including the separator.
+            results = actions.search_favorites(favorite_search_query(title))
             if results is None:
                 continue
             names = visible_names(results)
