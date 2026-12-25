@@ -284,13 +284,13 @@ python -m pip install -r requirements-build.txt
 npm install --prefix frontend
 ```
 
-依赖安装完成后，双击项目目录中的 `打包拾藏.bat` 即可构建前端、打包程序并生成安装包，无需手动执行 PowerShell 脚本。打包结束后窗口会停留，便于查看结果；产物位于 `dist` 目录。
+依赖安装完成后，双击项目目录中的 `build.bat` 即可构建前端、打包程序并生成安装包，无需手动执行 PowerShell 脚本。打包结束后窗口会停留，便于查看结果；产物位于 `dist` 目录。
 
 也可在终端中使用以下命令指定打包方式：
 
 ```powershell
-.\打包拾藏.bat -PortableOnly
-.\打包拾藏.bat -NsisCompiler "C:\Program Files (x86)\NSIS\makensis.exe"
+.\build.bat -PortableOnly
+.\build.bat -NsisCompiler "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 BAT 会调用 `build_windows.ps1`，沿用原有依赖和构建流程；若未找到 NSIS 编译器，脚本会生成便携 ZIP。`-PortableOnly` 仅生成便携包，`-NsisCompiler` 可指定实际的编译器路径。
