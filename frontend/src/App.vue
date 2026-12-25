@@ -148,6 +148,7 @@ function addAlternative() { showAlternatives.value=false;openManual() }
 async function saveManual() { try {const id=await invoke('add_manual',form.title,form.url,form.kind,form.date,form.body);dialog.value=null;scope.value='全部收藏';clearFilters();await reload();picked.value=new Set([id]);await showItem(id);status.value='已添加收藏'}catch(err){error(err)} }
 async function saveDetail() { if(!detail.value)return;try{await invoke('save',detail.value.id,draft.tags,draft.note);detail.value={...detail.value,tags:draft.tags,note:draft.note};status.value='已保存标签与备注';await reload()}catch(err){error(err)} }
 async function sync(method,args=[]) { if(running.value)return;try{running.value=true;await invoke(method,...args);await poll()}catch(err){running.value=false;error(err)} }
+const updates = ref(null)
 const autoSync = ref(false), canWatch = ref(false)
 async function toggleAutoSync() {
   try {
@@ -155,7 +156,7 @@ async function toggleAutoSync() {
     status.value = autoSync.value ? '已开启自动同步' : '已关闭自动同步'
   } catch (err) { error(err) }
 }
-async function poll() { if(!api())return;try{const job=await invoke('job_status');autoSync.value=job.auto_sync;canWatch.value=job.can_watch;running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;const changed=job.revision!==revision.value || job.reading_revision!==readingRevision.value;if(changed){revision.value=job.revision;readingRevision.value=job.reading_revision;await reload()}}catch(err){error(err)} }
+async function poll() { if(!api())return;try{const job=await invoke('job_status');updates.value=job.updates;autoSync.value=job.auto_sync;canWatch.value=job.can_watch;running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;const changed=job.revision!==revision.value || job.reading_revision!==readingRevision.value;if(changed){revision.value=job.revision;readingRevision.value=job.reading_revision;await reload()}}catch(err){error(err)} }
 function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-theme',dark.value?'dark':'light')}
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
 function keyboard(event){ if(openingReader.value)return;if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
@@ -212,6 +213,13 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
       <button v-for="entry in [{name:'全部',icon:Layers3},{name:'收藏日期',icon:CalendarDays},{name:'类型',icon:ListFilter},{name:'标签',icon:Tags}]" :key="entry.name" class="nav-item small" :class="{chosen:groupBy===entry.name}" @click="groupBy=entry.name"><component :is="entry.icon" :size="17"/><span>{{entry.name}}</span><span v-if="entry.name==='全部'" class="nav-count">{{rows.length}}</span></button>
       </template>
       <div class="sidebar-bottom mt-auto">
+        <template v-if="updates">
+          <label class="check-line">
+            <input type="checkbox" :checked="updates.enabled" @change="invoke('toggle_updates',$event.target.checked).catch(error)">
+            {{updates.installed?'自动升级':'检查新版'}} · {{updates.version}}
+          </label>
+          <button v-if="updates.enabled" class="theme-btn" :disabled="updates.checking" @click="invoke('check_updates').catch(error)">{{updates.message || '检查更新'}}</button>
+        </template>
         <button class="theme-btn" @click="toggleTheme"><component :is="dark?Sun:Moon" :size="18"/>{{dark?'浅色模式':'深色模式'}}</button>
       </div>
     </aside>

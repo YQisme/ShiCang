@@ -26,6 +26,10 @@ class DesktopAPI:
     def __init__(self, database):
         self._database = Path(database)
         self._window = None
+        self._updates = None
+        if getattr(sys, 'frozen', False):
+            from updates import Updates
+            self._updates = Updates(self._database.parent)
         self._lock = threading.Lock()
         self._job = {"running": False, "message": "本地收藏库已就绪", "revision": 0}
         self._watch_source = None
@@ -222,10 +226,23 @@ class DesktopAPI:
                 return
         self._sync_source(database, cipher, automatic=True)
 
+    def toggle_updates(self, enabled):
+        if self._updates:
+            self._updates.set_enabled(enabled)
+
+    def check_updates(self):
+        if self._updates:
+            if self._updates.installed:
+                self._updates.check()
+            else:
+                from updates import RELEASES
+                webbrowser.open(RELEASES)
+
     def job_status(self):
         self._check_database()
         with self._lock:
             status = dict(self._job, auto_sync=self._auto_sync, can_watch=bool(self._watch_source))
+        status['updates'] = self._updates.status() if self._updates else None
         with closing(sqlite3.connect(self._database)) as database:
             status['reading_revision'] = database.execute('SELECT revision FROM reading_revision WHERE id=1').fetchone()[0]
         return status
@@ -382,4 +399,8 @@ def launch(database):
         api._window = webview.create_window('拾藏 · 微信收藏管理', str(ui), js_api=api,
                                             width=1440, height=900, min_size=(1000, 650), text_select=True)
         remember_window(api._window, 'main')
+        if api._updates:
+            api._updates.check()
         webview.start(gui='edgechromium', private_mode=True, icon=str(root / 'assets' / 'logo.ico'))
+        if api._updates and not api._job['running']:
+            api._updates.install_on_exit()

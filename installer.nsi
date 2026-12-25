@@ -1,5 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !ifndef APP_DIR
   !define APP_DIR "dist\Shicang"
@@ -30,6 +32,32 @@ ShowInstDetails show
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function .onInit
+    ${GetParameters} $0
+    ${GetOptions} $0 "/UPDATE" $1
+    IfErrors normal
+    ReadRegStr $1 HKCU "Software\Shicang" "InstallDir"
+    StrCmp $1 $INSTDIR 0 failed
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 failed
+    ${GetOptions} $0 "/PID=" $1
+    IfErrors failed
+    System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i r1) p.r2'
+    StrCmp $2 0 check_file
+    System::Call 'kernel32::WaitForSingleObject(p r2, i 30000) i.r3'
+    System::Call 'kernel32::CloseHandle(p r2)'
+    StrCmp $3 0 check_file failed
+    check_file:
+    ; An open reader may still be using the same executable.
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\Shicang.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r2'
+    StrCmp $2 -1 failed
+    System::Call 'kernel32::CloseHandle(p r2)'
+    normal:
+    Return
+    failed:
+    SetErrorLevel 1
+    Abort
+FunctionEnd
 
 Function .onVerifyInstDir
     ; Avoid placing the application in a shared or unrelated existing folder.
@@ -72,6 +100,7 @@ Section "拾藏（必选）" SEC_MAIN
     RMDir /r "$INSTDIR\_internal\numpy"
     RMDir /r "$INSTDIR\_internal\numpy.libs"
     install_files:
+    SetOverwrite on
     File /r "${APP_DIR}\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\Shicang" "InstallDir" "$INSTDIR"
