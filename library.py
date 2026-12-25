@@ -92,6 +92,8 @@ class Library:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN wechat_deleted INTEGER NOT NULL DEFAULT 0")
             if "database_missing" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN database_missing INTEGER NOT NULL DEFAULT 0")
+            if "opened" not in columns:
+                self.db.execute("ALTER TABLE favorites ADD COLUMN opened INTEGER NOT NULL DEFAULT 0")
             if "read_status" not in columns:
                 self.db.execute("ALTER TABLE favorites ADD COLUMN read_status TEXT NOT NULL DEFAULT '待看'")
             self.db.execute("CREATE TABLE IF NOT EXISTS reading_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)")
@@ -178,6 +180,7 @@ class Library:
             self.db.execute("""INSERT INTO favorites(id,title,body,url,saved,kind,raw)
                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title, body=excluded.body,
+                opened=CASE WHEN excluded.url<>'' AND excluded.url<>favorites.url THEN 0 ELSE favorites.opened END,
                 url=COALESCE(NULLIF(excluded.url,''),favorites.url),
                 saved=excluded.saved, kind=excluded.kind, raw=excluded.raw, wechat_deleted=0,
                 deleted=CASE WHEN favorites.database_missing=1 THEN 0 ELSE favorites.deleted END,
@@ -235,6 +238,13 @@ class Library:
     def edit(self, key, tags, note):
         with self.db:
             self.db.execute("UPDATE favorites SET tags=?,note=? WHERE id=?", (tags, note, key))
+
+    def mark_opened(self, key, url):
+        with self.db:
+            result = self.db.execute(
+                "UPDATE favorites SET opened=1 WHERE id=? AND url=? AND opened=0", (key, url))
+            if result.rowcount:
+                self.db.execute("UPDATE reading_revision SET revision=revision+1 WHERE id=1")
 
     def get_read_status(self, key):
         row = self.db.execute("SELECT read_status FROM favorites WHERE id=? AND url<>''", (key,)).fetchone()
