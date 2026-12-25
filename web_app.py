@@ -80,7 +80,7 @@ class DesktopAPI:
                     months=months, kinds=kinds.most_common(), tags=tags.most_common(10))
 
     def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True,
-                   wechat_deleted_only=False, read_status='', opened_only=False):
+                   wechat_deleted_only=False, read_status='', opened_only=False, exclude=False):
         for value in (start, end):
             if value and date.fromisoformat(value).isoformat() != value:
                 raise ValueError('请输入有效日期。')
@@ -89,9 +89,17 @@ class DesktopAPI:
         deleted = scope == '回收站'
         with self._library() as library:
             rows = library.query(keyword, '' if kind == '全部类型' else kind, start, end, ascending, deleted, wechat_deleted_only, read_status)
-            if opened_only and not deleted:
+            candidates = library.query(keyword, '' if kind == '全部类型' else kind, start, end,
+                                       ascending, deleted) if read_status or wechat_deleted_only or opened_only else rows
+            if exclude:
+                excluded = {row['id'] for row in rows} if read_status or wechat_deleted_only else set()
+                rows = [row for row in candidates if row['id'] not in excluded
+                        and not (opened_only and row['opened'] and row['url'])]
+            elif opened_only and not deleted:
                 rows = [row for row in rows if row['opened'] and row['url']]
-            scope_rows = library.query(deleted=deleted, wechat_deleted_only=wechat_deleted_only) if keyword or kind not in ('', '全部类型') or start or end or read_status or opened_only else rows
+            scope_rows = rows
+            if keyword or kind not in ('', '全部类型') or start or end or read_status or opened_only:
+                scope_rows = library.query(deleted=deleted, wechat_deleted_only=wechat_deleted_only and not exclude)
             labels = sorted({tag for row in scope_rows for tag in self._tags(row)}, key=str.casefold)
             items = []
             for row in rows:
@@ -101,8 +109,6 @@ class DesktopAPI:
                               'delete_account': target['account'] if target and target['id'].startswith('wechat-db:') else ''})
             counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
                       for name, condition in [('全部收藏', 'deleted=0'), ('回收站', 'deleted=1')]}
-            candidates = library.query(keyword, '' if kind == '全部类型' else kind, start, end,
-                                       ascending, deleted) if read_status or wechat_deleted_only or opened_only else rows
             filter_counts = {
                 'opened': sum(bool(row['url']) and row['opened'] for row in candidates),
                 'noLink': sum(not row['url'] for row in candidates),
