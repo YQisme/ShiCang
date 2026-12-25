@@ -80,7 +80,14 @@ class DesktopAPI:
                               'delete_account': target['account'] if target and target['id'].startswith('wechat-db:') else ''})
             counts = {name: library.db.execute('SELECT count(*) FROM favorites WHERE ' + condition).fetchone()[0]
                       for name, condition in [('全部收藏', 'deleted=0'), ('回收站', 'deleted=1')]}
-            return {'items': items, 'kinds': library.kinds(), 'labels': labels, 'counts': counts}
+            candidates = library.query(keyword, '' if kind == '全部类型' else kind, start, end,
+                                       ascending, deleted) if read_status or wechat_deleted_only else rows
+            filter_counts = {
+                'read': sum(bool(row['url']) and row['read_status'] == '已看' for row in candidates),
+                'unread': sum(bool(row['url']) and row['read_status'] == '待看' for row in candidates),
+                'wechatDeleted': sum(row['wechat_deleted'] == 1 for row in candidates),
+            }
+            return {'filter_counts': filter_counts, 'items': items, 'kinds': library.kinds(), 'labels': labels, 'counts': counts}
 
     def get_item(self, key):
         with self._library() as library:
