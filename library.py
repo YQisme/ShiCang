@@ -209,10 +209,16 @@ class Library:
             args.append(kind)
         if read_status:
             statuses = [read_status] if isinstance(read_status, str) else read_status
-            if not isinstance(statuses, (list, tuple)) or any(status not in ("已看", "待看") for status in statuses):
+            if not isinstance(statuses, (list, tuple)) or any(status not in ("已看", "待看", "非链接") for status in statuses):
                 raise ValueError("无效的阅读状态。")
-            conditions.append("url<>'' AND read_status IN (" + ",".join("?" for _ in statuses) + ")")
-            args.extend(statuses)
+            choices = []
+            if "非链接" in statuses:
+                choices.append("COALESCE(url, '')=''")
+            linked = [status for status in statuses if status != "非链接"]
+            if linked:
+                choices.append("url<>'' AND read_status IN (" + ",".join("?" for _ in linked) + ")")
+                args.extend(linked)
+            conditions.append("(" + " OR ".join(choices) + ")")
         if start:
             conditions.append("saved>=?")
             args.append(start)

@@ -1,9 +1,12 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ArrowDownUp, BookOpen, CalendarDays, ChevronDown, ChevronRight, Copy, Database, ExternalLink, FileText, FolderHeart, Layers3, Link2, ListFilter, Moon, Plus, RefreshCw, Search, Sun, Tags, Trash2, X, Image, Video, Music, File, CheckSquare, Square, LoaderCircle, PanelRightClose, PanelRightOpen } from 'lucide-vue-next'
+import Statistics from './Statistics.vue'
+import { ChartColumn } from 'lucide-vue-next'
 import logo from '../../assets/logo-48.png'
 
 const api = () => window.pywebview?.api
+const statistics = ref(false)
 const scope = ref('全部收藏'), search = ref(''), start = ref(''), end = ref(''), ascending = ref(false), groupBy = ref('全部')
 const sortColumn = ref('date'), typeAscending = ref(true), readStatuses = ref([]), readingRevision = ref(null)
 const rows = ref([]), labels = ref([]), counts = ref({'全部收藏':0,'回收站':0})
@@ -20,7 +23,7 @@ let sortSave = Promise.resolve(), connecting = false
 const nav = [{name:'全部收藏',icon:FolderHeart},{name:'回收站',icon:Trash2}]
 const kindIcons = {'链接':Link2,'文字':FileText,'笔记':BookOpen,'图片':Image,'视频':Video,'音乐':Music,'文件':File}
 const dirty = computed(() => detail.value && (draft.tags !== (detail.value.tags || '') || draft.note !== (detail.value.note || '')))
-const filterCounts = ref({read:0, unread:0, wechatDeleted:0})
+const filterCounts = ref({read:0, unread:0, noLink:0, wechatDeleted:0})
 const allSelected = computed(() => rows.value.length > 0 && picked.value.size === rows.value.length)
 const flatRows = computed(() => {
   if(sortColumn.value === 'date') return rows.value
@@ -129,7 +132,7 @@ function saveSort() {
   const preferences = [sortColumn.value, ascending.value, typeAscending.value]
   sortSave = sortSave.then(() => invoke('save_sort_preferences',...preferences)).catch(error)
 }
-function switchScope(name) { scope.value = name; picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
+function switchScope(name) { statistics.value=false; scope.value = name; picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
 function filterWechatDeleted() { picked.value = new Set();current.value=null;detail.value=null;lastSelected.value=null;reload() }
 function clearDateFilters() { start.value='';end.value='';reload() }
 function clearFilters() { search.value='';readStatuses.value=[];start.value='';end.value='';wechatDeletedOnly.value=false;reload() }
@@ -193,14 +196,19 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
     <aside class="sidebar flex flex-col">
       <div class="brand"><div class="brand-icon"><img :src="logo" alt="" class="w-full h-full rounded-xl"/></div><div><strong>拾藏</strong><small>微信收藏管理</small></div></div>
       <div class="side-label">我的收藏</div>
-      <button v-for="item in nav" :key="item.name" class="nav-item" :class="{active:scope===item.name}" @click="switchScope(item.name)"><component :is="item.icon" :size="19"/><span>{{item.name}}</span><span class="nav-count">{{counts[item.name]}}</span></button>
+      <button v-for="item in nav" :key="item.name" class="nav-item" :class="{active:!statistics && scope===item.name}" @click="switchScope(item.name)"><component :is="item.icon" :size="19"/><span>{{item.name}}</span><span class="nav-count">{{counts[item.name]}}</span></button>
+      <button class="nav-item" :class="{active:statistics}" @click="statistics=true"><ChartColumn :size="19"/>统计</button>
+      <template v-if="!statistics">
       <div class="side-label mt-7">浏览方式</div>
       <button v-for="entry in [{name:'全部',icon:Layers3},{name:'收藏日期',icon:CalendarDays},{name:'类型',icon:ListFilter},{name:'标签',icon:Tags}]" :key="entry.name" class="nav-item small" :class="{chosen:groupBy===entry.name}" @click="groupBy=entry.name"><component :is="entry.icon" :size="17"/><span>{{entry.name}}</span><span v-if="entry.name==='全部'" class="nav-count">{{rows.length}}</span></button>
+      </template>
       <div class="sidebar-bottom mt-auto">
         <button class="theme-btn" @click="toggleTheme"><component :is="dark?Sun:Moon" :size="18"/>{{dark?'浅色模式':'深色模式'}}</button>
       </div>
     </aside>
     <main class="workspace flex flex-col min-w-0">
+      <Statistics v-if="statistics" :load="invoke" :version="revision+readingRevision"/>
+      <template v-else>
       <header class="topbar">
         <div><h1>{{scope}}</h1><div class="muted mt-1">{{rows.length}} 条收藏<span v-if="filtered"> / {{counts[scope]}} 条</span></div></div>
         <div class="flex items-center gap-2">
@@ -216,7 +224,7 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
       </header>
       <div class="toolbar"><div class="searchbox"><Search :size="19"/><input v-model="search" placeholder="搜索标题、内容、标签…"/><button v-if="search" class="icon-btn" @click="search=''"><X :size="15"/></button></div><button v-if="groupBy==='收藏日期'" class="btn secondary" :class="{selected:showFilters}" @click="showFilters=!showFilters"><ListFilter :size="17"/>日期筛选</button><button class="icon-btn detail-toggle" title="显示或隐藏详情" @click="showDetail=!showDetail"><component :is="showDetail?PanelRightClose:PanelRightOpen" :size="20"/></button></div>
       <div v-if="groupBy==='收藏日期'&&showFilters" class="datebar"><label>开始日期<input type="date" v-model="start"></label><label>结束日期<input type="date" v-model="end"></label><button class="btn primary" @click="reload">筛选</button><button class="btn secondary" @click="clearDateFilters">清除</button></div>
-      <div class="actionbar"><div class="flex items-center gap-3 min-w-0"><button class="btn text-button" @click="toggleAll"><component :is="allSelected?CheckSquare:Square" :size="17"/>{{allSelected?'取消全选':'全选'}}（{{rows.length}}）</button><template v-if="scope==='全部收藏'"><label class="check-line"><input type="checkbox" v-model="readStatuses" value="已看">已读（{{filterCounts.read}}）</label><label class="check-line"><input type="checkbox" v-model="readStatuses" value="待看">未读（{{filterCounts.unread}}）</label></template><label v-if="scope==='回收站'" class="check-line"><input type="checkbox" v-model="wechatDeletedOnly" @change="filterWechatDeleted">微信已删除（{{filterCounts.wechatDeleted}}）</label><span class="muted text-xs">已选 {{picked.size}} 条</span></div><div class="flex items-center gap-1.5"><template v-if="scope==='回收站'"><button class="btn danger" :disabled="!picked.size" @click="confirmAction('清除所选',`永久删除 ${picked.size} 条本地收藏？`,'purge',[[...picked]],'已清除所选收藏')">清除所选</button><button class="btn danger" :disabled="!canDeleteWechat||running" @click="startWechatDelete">同步删除微信收藏</button></template><button class="btn secondary" :disabled="!picked.size" @click="deleteSelected"><Trash2 :size="15"/>{{scope==='回收站'?'恢复收藏':'删除所选'}}</button></div></div>
+      <div class="actionbar"><div class="flex items-center gap-3 min-w-0"><button class="btn text-button" @click="toggleAll"><component :is="allSelected?CheckSquare:Square" :size="17"/>{{allSelected?'取消全选':'全选'}}（{{rows.length}}）</button><template v-if="scope==='全部收藏'"><label class="check-line"><input type="checkbox" v-model="readStatuses" value="已看">已读（{{filterCounts.read}}）</label><label class="check-line"><input type="checkbox" v-model="readStatuses" value="待看">未读（{{filterCounts.unread}}）</label><label class="check-line"><input type="checkbox" v-model="readStatuses" value="非链接">非链接（{{filterCounts.noLink}}）</label></template><label v-if="scope==='回收站'" class="check-line"><input type="checkbox" v-model="wechatDeletedOnly" @change="filterWechatDeleted">微信已删除（{{filterCounts.wechatDeleted}}）</label><span class="muted text-xs">已选 {{picked.size}} 条</span></div><div class="flex items-center gap-1.5"><template v-if="scope==='回收站'"><button class="btn danger" :disabled="!picked.size" @click="confirmAction('清除所选',`永久删除 ${picked.size} 条本地收藏？`,'purge',[[...picked]],'已清除所选收藏')">清除所选</button><button class="btn danger" :disabled="!canDeleteWechat||running" @click="startWechatDelete">同步删除微信收藏</button></template><button class="btn secondary" :disabled="!picked.size" @click="deleteSelected"><Trash2 :size="15"/>{{scope==='回收站'?'恢复收藏':'删除所选'}}</button></div></div>
       <div ref="contentGrid" class="content-grid" :class="{'no-detail':!showDetail}" :style="{'--detail-width':detailWidth+'%'}">
         <section class="list-panel flex min-h-0 flex-col"><div class="list-top"><div class="flex items-center gap-2"><Layers3 :size="18"/><select v-model="groupBy" aria-label="分组展示"><option>全部</option><option>收藏日期</option><option>类型</option><option>标签</option></select></div><div v-if="groupBy!=='全部'" class="flex items-center gap-2"><button class="btn text-button" @click="setGroups(true)">展开全部</button><button class="btn text-button" @click="setGroups(false)">折叠全部</button></div></div>
           <div class="list-scroll"><div class="table-head"><span>收藏标题</span>
@@ -231,6 +239,7 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
         <div v-if="showDetail" class="resize-handle" role="separator" aria-label="拖动调整详情宽度" @pointerdown="resizePanel"></div>
         <aside v-if="showDetail" class="detail-panel"><div class="detail-head"><BookOpen :size="18"/><span>收藏详情</span></div><div v-if="!detail" class="empty detail-empty"><BookOpen :size="44" :stroke-width="1.2"/><strong>选择一条收藏</strong><span>在左侧列表查看原文、标签与备注</span></div><template v-else><div class="detail-scroll"><div class="detail-type"><component :is="kindIcons[detail.kind]||File" :size="16"/>{{detail.kind}}</div><h2>{{detail.title}}</h2><p class="muted text-xs">{{detail.saved||'未知日期'}}</p><div v-if="detail.url" class="link-card"><div class="section-label">原文链接</div><div class="url-line"><Link2 :size="16"/><span>{{detail.url}}</span><button class="icon-btn" title="复制链接" @click="action('copy_link',[detail.url],'已复制链接',false)"><Copy :size="16"/></button></div><div class="flex gap-2 mt-3"><button class="btn primary flex-1 justify-center" @click="openReader(detail)" :disabled="openingReader"><BookOpen :size="16"/>内置打开</button><button class="btn secondary flex-1 justify-center" @click="action('open_article',[detail.url,true],'已打开浏览器',false)"><ExternalLink :size="16"/>浏览器打开</button></div></div><div class="section-label mt-5">收藏内容</div><p class="body-text">{{detail.body||'此收藏暂无可预览内容。'}}</p><div class="editor"><div class="section-label">微信标签</div><p class="muted text-sm mt-1">{{detail.wechat_tags||'无标签'}}</p><label>我的标签<input v-model="draft.tags" placeholder="用逗号分隔标签"/></label><label>我的备注<textarea v-model="draft.note" rows="4" placeholder="记录你的想法"></textarea></label></div></div><div class="detail-footer"><span class="muted text-xs">{{dirty?'有未保存的修改':'修改会保存在本地'}}</span><button class="btn primary" @click="saveDetail">保存标签与备注</button></div></template></aside>
       </div>
+      </template>
       <footer class="statusbar"><span class="status-dot" :class="{busy:running}"></span><span>{{status}}</span></footer>
     </main>
     <Transition name="reader-transition">

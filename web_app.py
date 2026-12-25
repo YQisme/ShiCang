@@ -1,4 +1,5 @@
 """Local WebView desktop bridge for the existing favorites services."""
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date
 import json
@@ -10,6 +11,7 @@ import tempfile
 import sys
 import threading
 import time
+from urllib.request import urlopen
 import uuid
 import webbrowser
 
@@ -60,6 +62,23 @@ class DesktopAPI:
         with self._library() as library:
             library.save_sort_preferences(column, ascending, type_ascending)
 
+    def statistics(self):
+        months, kinds, tags = Counter(), Counter(), Counter()
+        links = read = tagged = 0
+        with self._library() as library:
+            for row in library.db.execute("SELECT * FROM favorites WHERE deleted=0"):
+                kinds[row['kind'] or '其他'] += 1
+                if row['saved']:
+                    months[row['saved'][:7]] += 1
+                if row['url']:
+                    links += 1
+                    read += row['read_status'] == '已看'
+                labels = self._tags(row)
+                tags.update(labels)
+                tagged += bool(labels)
+        return dict(total=sum(kinds.values()), links=links, read=read, tagged=tagged,
+                    months=months, kinds=kinds.most_common(), tags=tags.most_common(10))
+
     def list_items(self, scope='全部收藏', keyword='', kind='', start='', end='', ascending=True,
                    wechat_deleted_only=False, read_status=''):
         for value in (start, end):
@@ -83,6 +102,7 @@ class DesktopAPI:
             candidates = library.query(keyword, '' if kind == '全部类型' else kind, start, end,
                                        ascending, deleted) if read_status or wechat_deleted_only else rows
             filter_counts = {
+                'noLink': sum(not row['url'] for row in candidates),
                 'read': sum(bool(row['url']) and row['read_status'] == '已看' for row in candidates),
                 'unread': sum(bool(row['url']) and row['read_status'] == '待看' for row in candidates),
                 'wechatDeleted': sum(row['wechat_deleted'] == 1 for row in candidates),
@@ -94,7 +114,8 @@ class DesktopAPI:
             row = library.db.execute('SELECT * FROM favorites WHERE id=?', (key,)).fetchone()
             if row is None:
                 return None
-            return {name: row[name] for name in ('id', 'title', 'body', 'url', 'saved', 'kind', 'tags', 'note', 'wechat_tags', 'read_status')}
+            item = {name: row[name] for name in ('id', 'title', 'body', 'url', 'saved', 'kind', 'tags', 'note', 'wechat_tags', 'read_status')}
+            return item
 
     def save(self, key, tags, note):
         with self._library() as library:
@@ -249,6 +270,40 @@ class DesktopAPI:
         return self._start(operation, foreground=True, message='正在微信中查找选中的收藏…')
 
 
+@contextmanager
+def frontend_url(root, frozen):
+    if frozen or '--dev' not in sys.argv:
+        ui = root / ('web-ui' if frozen else 'build/web-ui') / 'index.html'
+        if not ui.is_file():
+            raise RuntimeError('前端尚未构建，请执行 npm install --prefix frontend 及 npm run build --prefix frontend。')
+        yield ui
+        return
+
+    url = 'http://127.0.0.1:5173/'
+    server = None
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with urlopen(url, timeout=2) as response:
+                    if b'/@vite/client' not in response.read():
+                        raise RuntimeError('端口 5173 上的服务不是 Vite 开发服务器。')
+                break
+            except OSError as exc:
+                if '--start-vite' not in sys.argv:
+                    raise RuntimeError('请先执行 npm run dev --prefix frontend 启动开发服务器。') from exc
+                if server is None:
+                    server = subprocess.Popen(['node', 'node_modules/vite/bin/vite.js'], cwd=root / 'frontend')
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError('Vite 启动失败，请检查 Node.js、前端依赖和端口 5173。') from exc
+                time.sleep(0.25)
+        yield url
+    finally:
+        if server is not None:
+            server.terminate()
+            server.wait()
+
+
 def launch(database):
     root = Path(__file__).resolve().parent
     local_dependencies = root / 'build' / 'reader-deps'
@@ -258,12 +313,11 @@ def launch(database):
     if not webview2_available():
         webbrowser.open(WEBVIEW2_DOWNLOAD)
         raise RuntimeError('缺少 Microsoft Edge WebView2 Runtime，请安装后重试。')
-    ui = root / ('web-ui' if getattr(sys, 'frozen', False) else 'build/web-ui') / 'index.html'
-    if not ui.is_file():
-        raise RuntimeError('前端尚未构建，请执行 npm install --prefix frontend 及 npm run build --prefix frontend。')
-    api = DesktopAPI(database)
-    webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = True
-    api._window = webview.create_window('拾藏 · 微信收藏管理', str(ui), js_api=api,
-                                        width=1440, height=900, min_size=(1000, 650), text_select=True)
-    remember_window(api._window, 'main')
-    webview.start(gui='edgechromium', private_mode=True, icon=str(root / 'assets' / 'logo.ico'))
+    frozen = getattr(sys, 'frozen', False)
+    with frontend_url(root, frozen) as ui:
+        api = DesktopAPI(database)
+        webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = True
+        api._window = webview.create_window('拾藏 · 微信收藏管理', str(ui), js_api=api,
+                                            width=1440, height=900, min_size=(1000, 650), text_select=True)
+        remember_window(api._window, 'main')
+        webview.start(gui='edgechromium', private_mode=True, icon=str(root / 'assets' / 'logo.ico'))
