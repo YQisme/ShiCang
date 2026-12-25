@@ -148,7 +148,14 @@ function addAlternative() { showAlternatives.value=false;openManual() }
 async function saveManual() { try {const id=await invoke('add_manual',form.title,form.url,form.kind,form.date,form.body);dialog.value=null;scope.value='全部收藏';clearFilters();await reload();picked.value=new Set([id]);await showItem(id);status.value='已添加收藏'}catch(err){error(err)} }
 async function saveDetail() { if(!detail.value)return;try{await invoke('save',detail.value.id,draft.tags,draft.note);detail.value={...detail.value,tags:draft.tags,note:draft.note};status.value='已保存标签与备注';await reload()}catch(err){error(err)} }
 async function sync(method,args=[]) { if(running.value)return;try{running.value=true;await invoke(method,...args);await poll()}catch(err){running.value=false;error(err)} }
-async function poll() { if(!api())return;try{const job=await invoke('job_status');running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;const changed=job.revision!==revision.value || job.reading_revision!==readingRevision.value;if(changed){revision.value=job.revision;readingRevision.value=job.reading_revision;await reload()}}catch(err){error(err)} }
+const autoSync = ref(false), canWatch = ref(false)
+async function toggleAutoSync() {
+  try {
+    autoSync.value = await invoke('set_auto_sync', !autoSync.value)
+    status.value = autoSync.value ? '已开启自动同步' : '已关闭自动同步'
+  } catch (err) { error(err) }
+}
+async function poll() { if(!api())return;try{const job=await invoke('job_status');autoSync.value=job.auto_sync;canWatch.value=job.can_watch;running.value=job.running;if(job.running||job.revision!==revision.value)status.value=job.message;const changed=job.revision!==revision.value || job.reading_revision!==readingRevision.value;if(changed){revision.value=job.revision;readingRevision.value=job.reading_revision;await reload()}}catch(err){error(err)} }
 function toggleTheme(){dark.value=!dark.value;localStorage.setItem('shicang-theme',dark.value?'dark':'light')}
 function resizePanel(event){const handle=event.currentTarget;handle.setPointerCapture(event.pointerId);const move=e=>{const rect=contentGrid.value.getBoundingClientRect();detailWidth.value=Math.max(28,Math.min(55,(rect.right-e.clientX)/rect.width*100))};const end=()=>{handle.removeEventListener('pointermove',move);handle.removeEventListener('pointerup',end);handle.removeEventListener('pointercancel',end)};handle.addEventListener('pointermove',move);handle.addEventListener('pointerup',end);handle.addEventListener('pointercancel',end)}
 function keyboard(event){ if(openingReader.value)return;if(event.target.matches('input,textarea,select'))return;if(event.key==='Escape'){if(dialog.value)dialog.value=null;else if(showAlternatives.value){showAlternatives.value=false;alternativesMenu.value?.querySelector('button')?.focus()}else picked.value=new Set()}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'){event.preventDefault();toggleAll()}if(event.key==='Delete'&&picked.value.size)deleteSelected() }
@@ -214,6 +221,7 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
       <header class="topbar">
         <div><h1>{{scope}}</h1><div class="muted mt-1">{{rows.length}} 条收藏<span v-if="filtered"> / {{counts[scope]}} 条</span></div></div>
         <div class="flex items-center gap-2">
+          <label class="check-line" :title="canWatch ? '监测最近成功同步的数据库' : '请先成功执行一次数据库同步'"><input type="checkbox" :checked="autoSync" :disabled="!canWatch||running" @change="toggleAutoSync">自动同步</label>
           <span title="后台读取微信本地收藏数据库，无需占用微信前台窗口。"><button class="btn primary" :disabled="running||!ready" @click="sync('sync_database')"><component :is="running?LoaderCircle:Database" :class="{'animate-spin':running}" :size="18"/>数据库同步</button></span>
           <div ref="alternativesMenu" class="alternatives">
             <button class="btn secondary" :aria-expanded="showAlternatives" aria-controls="alternatives-panel" title="展开其他收藏录入方式：前台同步和手动添加。" @click="showAlternatives=!showAlternatives">备选<ChevronDown :size="16"/></button>

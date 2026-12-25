@@ -28,6 +28,10 @@ class DesktopAPI:
         self._window = None
         self._lock = threading.Lock()
         self._job = {"running": False, "message": "本地收藏库已就绪", "revision": 0}
+        self._watch_source = None
+        self._watch_stamp = None
+        self._watch_since = 0
+        self._auto_sync = False
         self._database_path = None
         self._cipher_path = None
         with self._library():
@@ -183,9 +187,45 @@ class DesktopAPI:
         finally:
             win32clipboard.CloseClipboard()
 
-    def job_status(self):
+    @staticmethod
+    def _file_stamp(database):
+        stamps = []
+        for path in (database, database.with_name(database.name + '-wal')):
+            try:
+                info = path.stat()
+                stamps.append((info.st_mtime_ns, info.st_size, info.st_ino))
+            except OSError:
+                stamps.append(None)
+        return tuple(stamps)
+
+    def set_auto_sync(self, enabled):
         with self._lock:
-            status = dict(self._job)
+            if enabled and not self._watch_source:
+                raise ValueError('请先成功执行一次数据库同步。')
+            self._auto_sync = bool(enabled)
+            self._watch_since = None
+            if enabled and self._file_stamp(self._watch_source[0]) != self._watch_stamp:
+                self._watch_since = time.monotonic()
+        return self._auto_sync
+
+    def _check_database(self):
+        with self._lock:
+            if not self._auto_sync or self._job['running']:
+                return
+            database, cipher = self._watch_source
+            stamp = self._file_stamp(database)
+            now = time.monotonic()
+            if stamp != self._watch_stamp:
+                self._watch_stamp = stamp
+                self._watch_since = now
+            if stamp[0] is None or self._watch_since is None or now - self._watch_since < 3:
+                return
+        self._sync_source(database, cipher, automatic=True)
+
+    def job_status(self):
+        self._check_database()
+        with self._lock:
+            status = dict(self._job, auto_sync=self._auto_sync, can_watch=bool(self._watch_source))
         with closing(sqlite3.connect(self._database)) as database:
             status['reading_revision'] = database.execute('SELECT revision FROM reading_revision WHERE id=1').fetchone()[0]
         return status
@@ -194,8 +234,12 @@ class DesktopAPI:
         with self._lock:
             self._job['message'] = message
 
-    def _start(self, operation, foreground=False, message='正在同步…'):
+    def _start(self, operation, foreground=False, message='正在同步…', automatic=False):
         with self._lock:
+            if automatic:
+                if self._job['running'] or not self._auto_sync or self._watch_since is None:
+                    return False
+                self._watch_since = None
             if self._job['running']:
                 raise ValueError('已有同步任务正在运行。')
             self._job.update(running=True, message=message)
@@ -240,17 +284,23 @@ class DesktopAPI:
                 if not selected:
                     raise ValueError('请选择 DB Browser for SQLCipher 的 sqlcipher.dll。')
                 self._cipher_path = Path(selected[0])
-        database, cipher = self._database_path, self._cipher_path
+        return self._sync_source(self._database_path, self._cipher_path)
 
+    def _sync_source(self, database, cipher, automatic=False):
         def operation():
+            stamp = self._file_stamp(database)
             rows = capture_database(database, cipher, lambda n: self._message(f'后台读取数据库，已获取 {n} 条收藏…'))
             with self._library() as library:
                 added, updated, total, moved = library.ingest_database(rows, database_account(database))
+            with self._lock:
+                self._watch_source = (database, cipher)
+                self._watch_stamp = stamp
+                self._watch_since = None
             links = sum(bool(row.get('url')) for row in rows)
             tagged = sum(bool(row.get('wechat_tags')) for row in rows)
             tags = f'，含微信标签 {tagged} 条' if all('wechat_tags' in row for row in rows) else '，当前标签表不可读取'
             return f'数据库同步完成：读取 {total} 条，新增 {added} 条，更新 {updated} 条，移入回收站 {moved} 条，原文链接 {links} 条{tags}。'
-        return self._start(operation, message='正在后台验证微信数据库…')
+        return self._start(operation, automatic=automatic, message='正在自动同步微信收藏…' if automatic else '正在后台验证微信数据库…')
 
     def sync_window(self, automatic=True, links=True):
         def operation():
