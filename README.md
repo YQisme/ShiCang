@@ -1,6 +1,14 @@
-# 拾藏 · 微信收藏管理
+<p align="center">
+  <img src="assets/logo.png" width="80" height="80" alt="拾藏 Logo">
+</p>
 
-<img src="assets/logo.png" width="96" height="96" alt="拾藏 Logo">
+<h1 align="center">拾藏 · 微信收藏管理</h1>
+
+<p align="center">
+  <a href="https://github.com/YQisme/ShiCang/releases">
+    <img src="https://img.shields.io/github/downloads/YQisme/ShiCang/total?logo=github&amp;label=Downloads&amp;color=16836b" alt="GitHub Releases 累计下载量">
+  </a>
+</p>
 
 > 拾藏——收拾微信收藏——不要认为点了收藏，该文章的知识就是你的了
 
