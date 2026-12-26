@@ -232,7 +232,7 @@ class DesktopAPI:
 
     def check_updates(self):
         if self._updates:
-            if self._updates.installed:
+            if self._updates.installed and not self._updates.message.endswith("点击手动下载"):
                 self._updates.check()
             else:
                 from updates import RELEASES

@@ -280,9 +280,11 @@ python app.py
 
 ### 自动升级
 
+拾藏通过 GitHub 官方 releases/latest 跳转地址识别最新正式版。安装包直连失败时依次尝试 gh-proxy.com 和 ghproxy.net。所有来源均须通过官方发布的 SHA-256 校验。缺少校验文件时，点击提示打开发布页手动下载。
+
 新版桌面界面的安装版默认在启动时检查 GitHub Releases 正式版。发现更高版本后自动下载并校验安装包，左下角显示进度。下载完成后，先关闭内置阅读窗口，等同步结束再退出拾藏，安装程序会在后台更新原安装目录。安装完成后重新打开拾藏。收藏库仍保存在独立的数据目录。可在左下角关闭「自动升级」，设置会保留。检查失败可点击提示重试。便携版只检查新版并提供发布页入口，源码版和兼容界面不检查。
 
-需要能访问 GitHub。发布时修改 `updates.py` 的 `VERSION`（当前版本 1.1.0），构建安装包并在 [GitHub Releases](https://github.com/YQisme/ShiCang/releases) 发布对应的 `v主版本.次版本.修订号` 正式标签，上传 `Shicang-Setup.exe`。自动升级要求 GitHub 返回安装包的 SHA-256 摘要。未发布新版时不会触发安装。升级过程中若仍有阅读窗口占用程序，安装会中止，下次启动可重新检查。
+需要能访问 GitHub。打包时可用 -Version 指定三段数字版本号（例如 1.1.2），省略时使用默认版本 1.1.1，构建安装包并在 [GitHub Releases](https://github.com/YQisme/ShiCang/releases) 发布对应的 `v主版本.次版本.修订号` 正式标签，上传 `Shicang-Setup.exe`。Windows 打包脚本会在安装包旁生成校验文件。请同时上传 Shicang-Setup.exe.sha256，文件仅包含安装包的 64 位十六进制 SHA-256 摘要。未发布新版时不会触发安装。升级过程中若仍有阅读窗口占用程序，安装会中止，下次启动可重新检查。
 
 ### Windows 打包与分发
 
@@ -305,7 +307,8 @@ npm install --prefix frontend
 也可在终端中使用以下命令指定打包方式：
 
 ```powershell
-.\build.bat -PortableOnly
+.\build.bat -Version 1.1.2
+.\build.bat -PortableOnly -Version 1.1.2
 .\build.bat -NsisCompiler "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 

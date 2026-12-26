@@ -1,5 +1,7 @@
 param(
     [string]$NsisCompiler,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
+    [string]$Version,
     [switch]$PortableOnly
 )
 
@@ -28,6 +30,13 @@ try {
         "--exclude-module", "shiboken6", "--exclude-module", "numpy",
         "--distpath", $outputDir, "--workpath", (Join-Path $project "build\pyinstaller"),
         "--specpath", (Join-Path $project "build"), "app.py")
+    if ($Version) {
+        $versionDir = Join-Path $project "build\version"
+        New-Item -ItemType Directory -Force -Path $versionDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $versionDir "shicang_build_version.py") -Value "VERSION = '$Version'" -Encoding Ascii
+        $pythonArgs += @("--paths", $versionDir)
+        Write-Host "Building Shicang $Version"
+    }
     python @pythonArgs
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)." }
     python (Join-Path $project "fix_runtime_dlls.py") (Join-Path $appDir "_internal")
@@ -53,7 +62,11 @@ try {
         if ($NsisCompiler) {
             & $NsisCompiler /INPUTCHARSET UTF8 "/DAPP_DIR=$appDir" "/DOUTPUT_DIR=$outputDir" (Join-Path $project "installer.nsi")
             if ($LASTEXITCODE -ne 0) { throw "NSIS build failed ($LASTEXITCODE)." }
-            Write-Host (Join-Path $outputDir "Shicang-Setup.exe")
+            $installer = Join-Path $outputDir "Shicang-Setup.exe"
+            $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$installer.sha256" -Value $digest -Encoding Ascii
+            Write-Host $installer
+            Write-Host "$installer.sha256"
             return
         }
         Write-Warning "NSIS not found. Creating the portable distribution instead."
@@ -62,6 +75,9 @@ try {
     Compress-Archive -LiteralPath $appDir -DestinationPath $archive -CompressionLevel Optimal -Force
     Write-Host $archive
 } finally {
+    if ($versionDir) {
+        Remove-Item -LiteralPath (Join-Path $versionDir "shicang_build_version.py") -ErrorAction SilentlyContinue
+    }
     $env:PYTHONPATH = $previousPythonPath
     Pop-Location
 }

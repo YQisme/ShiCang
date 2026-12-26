@@ -1,6 +1,5 @@
 """GitHub release checks for packaged Windows builds."""
 import hashlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -9,11 +8,14 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
-VERSION = "1.1.0"
+try:
+    from shicang_build_version import VERSION
+except ImportError:
+    VERSION = "1.1.1"
 REPOSITORY = "YQisme/ShiCang"
-API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 INSTALLER = "Shicang-Setup.exe"
 
@@ -24,21 +26,35 @@ def version_number(tag):
 
 
 def latest_release():
-    request = Request(API, headers={"User-Agent": f"Shicang/{VERSION}", "Accept": "application/vnd.github+json"})
-    with urlopen(request, timeout=12) as response:
-        release = json.load(response)
-    tag = release["tag_name"]
-    if release.get("draft") or release.get("prerelease") or version_number(tag) <= version_number(VERSION):
-        return None
-    return release
+    with urlopen(f"{RELEASES}/latest", timeout=12) as response:
+        match = re.fullmatch(re.escape(RELEASES) + r"/tag/(v?\d+\.\d+\.\d+)", response.geturl())
+    if not match:
+        raise ValueError("无法识别最新正式版地址")
+    tag = match.group(1)
+    return tag if version_number(tag) > version_number(VERSION) else None
 
 
-def download(release, folder):
-    asset = next(item for item in release["assets"] if item["name"] == INSTALLER)
-    url = f"{RELEASES}/download/{release['tag_name']}/{INSTALLER}"
-    digest = asset.get("digest") or ""
-    if asset["browser_download_url"] != url or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise ValueError("安装包地址或校验值无效")
+def download(tag, folder):
+    url = f"{RELEASES}/download/{tag}/{INSTALLER}"
+    try:
+        with urlopen(url + ".sha256", timeout=12) as response:
+            digest = response.read(1024).decode("ascii").strip().lower()
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("安装包校验值无效")
+    for prefix in ("", "https://gh-proxy.com/", "https://ghproxy.net/"):
+        try:
+            return download_verified(prefix + url, folder, digest)
+        except OSError:
+            if prefix == "https://ghproxy.net/":
+                raise
+            logging.warning("Installer download failed", exc_info=True)
+
+
+def download_verified(url, folder, digest):
     checksum = hashlib.sha256()
     with urlopen(url, timeout=30) as response, tempfile.NamedTemporaryFile(
             dir=folder, suffix=".part", delete=False) as output:
@@ -47,7 +63,7 @@ def download(release, folder):
             while chunk := response.read(1024 * 1024):
                 output.write(chunk)
                 checksum.update(chunk)
-            if output.tell() != asset["size"] or "sha256:" + checksum.hexdigest() != digest:
+            if checksum.hexdigest() != digest:
                 raise ValueError("安装包校验失败")
         except Exception:
             output.close()
@@ -92,11 +108,10 @@ class Updates:
         try:
             self.pending = None
             self.message = "正在检查更新…"
-            release = latest_release()
-            if not release:
+            tag = latest_release()
+            if not tag:
                 self.message = "已是最新版本"
                 return
-            tag = release["tag_name"]
             if not self.installed:
                 self.message = f"新版 {tag} 可下载"
                 return
@@ -104,7 +119,10 @@ class Updates:
                 return
             self.message = f"正在下载 {tag}…"
             self.folder.mkdir(exist_ok=True)
-            self.pending = download(release, self.folder)
+            self.pending = download(tag, self.folder)
+            if not self.pending:
+                self.message = f"{tag} 缺少校验文件，点击手动下载"
+                return
             self.message = f"{tag} 将在退出时安装"
         except Exception:
             logging.exception("Update check failed")
