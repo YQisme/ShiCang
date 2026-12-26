@@ -18,7 +18,7 @@ import webbrowser
 from article_reader import article_url, reader_command, webview2_available, WEBVIEW2_DOWNLOAD
 from window_geometry import remember_window
 from library import Library, normalize, wechat_deletion_target
-from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, database_candidates, cipher_candidates
+from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, locate_database, cipher_candidates
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 
 
@@ -290,13 +290,15 @@ class DesktopAPI:
         import webview
         if self.job_status()['running']:
             return False
-        candidates = database_candidates() if not self._database_path else []
-        initial = self._database_path or (candidates[0] if candidates else None)
-        selected = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(initial.parent if initial else Path.home()),
-                                                   file_types=('微信收藏数据库 (*.db)',))
-        if not selected:
-            return False
-        self._database_path = Path(selected[0])
+        database, initial = locate_database(self._database_path)
+        if database:
+            self._database_path = database
+        else:
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(initial.parent if initial else Path.home()),
+                                                       file_types=('微信收藏数据库 (*.db)',))
+            if not selected:
+                return False
+            self._database_path = Path(selected[0])
         if not self._cipher_path or not self._cipher_path.is_file():
             candidates = cipher_candidates()
             if candidates:

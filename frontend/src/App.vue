@@ -288,9 +288,9 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
         <a class="underline" href="https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi" target="_blank">下载 2</a>
         <a class="underline" href="https://sqlitebrowser.org/dl/" target="_blank">官方下载</a>
       </div>
-      <p>2. 选择当前微信账号的收藏数据库</p>
+      <p>2. 自动查找微信收藏数据库</p>
       <code class="break-all">xwechat_files/&lt;账号&gt;/db_storage/favorite/favorite.db</code>
-      <p class="muted leading-relaxed">使用多个账号时，请核对所选目录是否对应当前登录的账号。</p>
+      <p class="muted leading-relaxed">未找到或有多个候选时，请手动选择当前账号的收藏库。</p>
       <div class="modal-actions">
         <label class="check-line mr-auto"><input type="checkbox" v-model="dialog.hide">下次不再提示</label>
         <button class="btn secondary" @click="dialog=null">取消</button>

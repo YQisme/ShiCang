@@ -18,9 +18,22 @@ SYNC_GUIDE_FLAG = ".hide-database-sync-guide"
 def database_candidates():
     roots = [Path.home() / 'Documents' / 'xwechat_files']
     roots.extend(Path(f'{letter}:/xwechat_files') for letter in 'CDEFGHIJKLMNOPQRSTUVWXYZ')
-    databases = [path for root in roots if root.is_dir()
-                 for path in root.glob('*/db_storage/favorite/favorite.db')]
-    return sorted(databases, key=lambda path: path.stat().st_mtime, reverse=True)
+    databases = []
+    for root in roots:
+        try:
+            databases.extend(path for path in root.glob('*/db_storage/favorite/favorite.db')
+                             if path.is_file())
+        except OSError:
+            return []
+    return databases
+
+
+def locate_database(previous):
+    candidates = database_candidates()
+    if len(candidates) == 1 and (not previous or not previous.is_file() or previous == candidates[0]):
+        return candidates[0], None
+    initial = previous if previous and previous.is_file() else next(iter(candidates), None)
+    return None, initial
 
 
 def cipher_candidates():

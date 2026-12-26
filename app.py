@@ -18,7 +18,7 @@ import webbrowser
 from library import Library, normalize, wechat_deletion_target
 from article_reader import WEBVIEW2_DOWNLOAD, reader_command, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
-from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, database_candidates, cipher_candidates
+from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, locate_database, cipher_candidates
 
 
 ROOT = Path(__file__).resolve().parent
@@ -831,9 +831,9 @@ class App(tk.Tk):
             ("官方下载", "https://sqlitebrowser.org/dl/"),
         ):
             ttk.Button(downloads, text=label, command=lambda link=url: webbrowser.open(link)).pack(side="left", padx=4)
-        ttk.Label(panel, text="2. 选择当前微信账号的收藏数据库", font=(FONT, 10, "bold")).pack(anchor="w", pady=(18, 6))
+        ttk.Label(panel, text="2. 自动查找微信收藏数据库", font=(FONT, 10, "bold")).pack(anchor="w", pady=(18, 6))
         ttk.Label(panel, text="xwechat_files/<账号>/db_storage/favorite/favorite.db").pack(anchor="w")
-        ttk.Label(panel, text="使用多个账号时，请核对所选目录是否对应当前登录的账号。").pack(anchor="w", pady=6)
+        ttk.Label(panel, text="未找到或有多个候选时，请手动选择当前账号的收藏库。").pack(anchor="w", pady=6)
         hide = tk.BooleanVar(window)
         confirmed = False
 
@@ -863,14 +863,16 @@ class App(tk.Tk):
             return
         if not self.confirm_database_sync():
             return
-        candidates = database_candidates() if not self.database_path else []
-        initial = self.database_path or (candidates[0] if candidates else None)
-        selected = filedialog.askopenfilename(parent=self, title="选择微信收藏数据库 favorite.db",
-                                               initialdir=str(initial.parent) if initial else str(Path.home()),
-                                               initialfile="favorite.db", filetypes=[("微信收藏数据库", "favorite.db")])
-        if not selected:
-            return
-        self.database_path = Path(selected)
+        database, initial = locate_database(self.database_path)
+        if database:
+            self.database_path = database
+        else:
+            selected = filedialog.askopenfilename(parent=self, title="选择微信收藏数据库 favorite.db",
+                                                   initialdir=str(initial.parent) if initial else str(Path.home()),
+                                                   initialfile="favorite.db", filetypes=[("微信收藏数据库", "favorite.db")])
+            if not selected:
+                return
+            self.database_path = Path(selected)
         if not self.cipher_path or not self.cipher_path.is_file():
             choices = cipher_candidates()
             if choices:
