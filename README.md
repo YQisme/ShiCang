@@ -47,7 +47,7 @@
 
 1. 安装或启动拾藏（见上方安装与启动说明）。
 2. 登录电脑版微信，等待收藏加载完成。
-3. 点击首页右上角的 **数据库同步**，选择微信账号目录中 `db_storage/favorite/favorite.db`；首次使用时可能还需要选择 `sqlcipher.dll`。
+3. 点击首页右上角的 **数据库同步**。首次会提示安装 64 位 SQLCipher 和核对微信账号目录。勾选“下次不再提示”并点击“继续”后，拾藏会在本地收藏库目录保存设置，之后直接进入选库步骤。取消或关闭提示会结束本次操作。点击“继续”后，选择微信账号目录中 `db_storage/favorite/favorite.db`；首次使用时可能还需要选择 `sqlcipher.dll`。
 4. 等待底部状态栏显示“数据库同步完成”，即可在“全部收藏”中浏览、搜索及筛选。
 5. 点击任意收藏查看详情，可打开原文链接、填写自己的标签和备注，编辑后点击“保存标签与备注”。
 
@@ -107,7 +107,11 @@ xwechat_files/
 
 #### 如何选择 SQLCipher DLL
 
-1. 安装 64 位 [DB Browser for SQLite 的 SQLCipher 版本](https://sqlitebrowser.org/)。
+尚未安装时，请手动下载安装并确认安装目录中有 sqlcipher.dll。下载 1 和下载 2 使用相同地址，指向同一份 3.13.1 Windows 64 位安装包。
+
+[下载 1](https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi) · [下载 2](https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi) · [官方下载](https://sqlitebrowser.org/dl/)
+
+1. 请确保已安装 64 位 [DB Browser for SQLite 的 SQLCipher 版本](https://sqlitebrowser.org/)。
 2. 如果拾藏弹出 DLL 文件选择窗口，在安装目录中找到 `sqlcipher.dll`。常见位置为 `C:\Program Files\DB Browser for SQLite\sqlcipher.dll`，以实际安装路径为准。
 3. 选择该 DLL 后等待同步。拾藏会自动寻找常见位置的 DLL，因此如果没有出现选择窗口，通常可直接等待同步完成。
 

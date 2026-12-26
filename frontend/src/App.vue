@@ -143,6 +143,20 @@ function confirmAction(title,text,method,args,message) { dialog.value={type:'con
 async function acceptDialog() { const run=dialog.value?.run;dialog.value=null;if(run) await run() }
 function openManual() { Object.assign(form,{title:'',url:'',kind:'链接',date:new Date().toLocaleDateString('sv-SE'),body:''});dialog.value={type:'manual',title:'手动添加收藏'} }
 function closeAlternatives(event) { if(!alternativesMenu.value?.contains(event.target)) showAlternatives.value=false }
+async function prepareDatabaseSync() {
+  let showGuide
+  try {
+    showGuide = await invoke('show_sync_guide')
+  } catch (err) {
+    error(err)
+    return
+  }
+  if (showGuide) {
+    dialog.value = { type: 'syncGuide', title: '数据库同步前的准备', hide: false }
+  } else {
+    sync('sync_database')
+  }
+}
 function syncForeground() { showAlternatives.value=false;sync('sync_window',[true,true]) }
 function addAlternative() { showAlternatives.value=false;openManual() }
 async function saveManual() { try {const id=await invoke('add_manual',form.title,form.url,form.kind,form.date,form.body);dialog.value=null;scope.value='全部收藏';clearFilters();await reload();picked.value=new Set([id]);await showItem(id);status.value='已添加收藏'}catch(err){error(err)} }
@@ -230,7 +244,7 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
         <div><h1>{{scope}}</h1><div class="muted mt-1">{{rows.length}} 条收藏<span v-if="filtered"> / {{counts[scope]}} 条</span></div></div>
         <div class="flex items-center gap-2">
           <label class="check-line" :title="canWatch ? '监测最近成功同步的数据库' : '请先成功执行一次数据库同步'"><input type="checkbox" :checked="autoSync" :disabled="!canWatch||running" @change="toggleAutoSync">自动同步</label>
-          <span title="后台读取微信本地收藏数据库，无需占用微信前台窗口。"><button class="btn primary" :disabled="running||!ready" @click="sync('sync_database')"><component :is="running?LoaderCircle:Database" :class="{'animate-spin':running}" :size="18"/>数据库同步</button></span>
+          <span title="后台读取微信本地收藏数据库，无需占用微信前台窗口。"><button class="btn primary" :disabled="running||!ready" @click="prepareDatabaseSync"><component :is="running?LoaderCircle:Database" :class="{'animate-spin':running}" :size="18"/>数据库同步</button></span>
           <div ref="alternativesMenu" class="alternatives">
             <button class="btn secondary" :aria-expanded="showAlternatives" aria-controls="alternatives-panel" title="展开其他收藏录入方式：前台同步和手动添加。" @click="showAlternatives=!showAlternatives">备选<ChevronDown :size="16"/></button>
             <div v-if="showAlternatives" id="alternatives-panel" class="alternatives-panel">
@@ -265,6 +279,23 @@ onBeforeUnmount(()=>{clearInterval(pollTimer);clearTimeout(searchTimer);window.r
         <div class="reader-opening-card"><LoaderCircle class="reader-opening-spinner" :size="30"/><span>正在打开文章…</span></div>
       </div>
     </Transition>
-    <div v-if="dialog" class="modal-backdrop" @click.self="dialog=null"><section class="modal"><div class="modal-title"><h2>{{dialog.title}}</h2><button class="icon-btn" @click="dialog=null"><X :size="21"/></button></div><template v-if="dialog.type==='manual'"><label>标题<input v-model="form.title"/></label><label>原文链接<input v-model="form.url" placeholder="https://"/></label><div class="grid grid-cols-2 gap-3"><label>收藏类型<select v-model="form.kind"><option>链接</option><option>文字</option><option>笔记</option><option>图片</option><option>其他</option></select></label><label>收藏日期<input type="date" v-model="form.date"/></label></div><label>收藏内容<textarea v-model="form.body" rows="4"/></label><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn primary" @click="saveManual">添加收藏</button></div></template><template v-else><p class="muted leading-relaxed">{{dialog.text}}</p><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn danger-solid" @click="acceptDialog">确认</button></div></template></section></div>
+    <div v-if="dialog" class="modal-backdrop" @click.self="dialog=null"><section class="modal"><div class="modal-title"><h2>{{dialog.title}}</h2><button class="icon-btn" @click="dialog=null"><X :size="21"/></button></div><template v-if="dialog.type==='syncGuide'">
+      <p>1. 请确保已安装 64 位 <a href="https://sqlitebrowser.org/" target="_blank" class="underline">DB Browser for SQLite / SQLCipher</a>（含 sqlcipher.dll）。</p>
+      <p class="muted leading-relaxed">拾藏会自动查找常见安装位置。若未找到，请从安装目录选择 sqlcipher.dll。</p>
+      <p>尚未安装？请手动安装，并确认安装目录中有 sqlcipher.dll。</p>
+      <div class="flex flex-wrap gap-3">
+        <a class="underline" href="https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi" target="_blank">下载 1</a>
+        <a class="underline" href="https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi" target="_blank">下载 2</a>
+        <a class="underline" href="https://sqlitebrowser.org/dl/" target="_blank">官方下载</a>
+      </div>
+      <p>2. 选择当前微信账号的收藏数据库</p>
+      <code class="break-all">xwechat_files/&lt;账号&gt;/db_storage/favorite/favorite.db</code>
+      <p class="muted leading-relaxed">使用多个账号时，请核对所选目录是否对应当前登录的账号。</p>
+      <div class="modal-actions">
+        <label class="check-line mr-auto"><input type="checkbox" v-model="dialog.hide">下次不再提示</label>
+        <button class="btn secondary" @click="dialog=null">取消</button>
+        <button class="btn primary" @click="sync('sync_database', [dialog.hide]); dialog=null">继续</button>
+      </div>
+    </template><template v-else-if="dialog.type==='manual'"><label>标题<input v-model="form.title"/></label><label>原文链接<input v-model="form.url" placeholder="https://"/></label><div class="grid grid-cols-2 gap-3"><label>收藏类型<select v-model="form.kind"><option>链接</option><option>文字</option><option>笔记</option><option>图片</option><option>其他</option></select></label><label>收藏日期<input type="date" v-model="form.date"/></label></div><label>收藏内容<textarea v-model="form.body" rows="4"/></label><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn primary" @click="saveManual">添加收藏</button></div></template><template v-else><p class="muted leading-relaxed">{{dialog.text}}</p><div class="modal-actions"><button class="btn secondary" @click="dialog=null">取消</button><button class="btn danger-solid" @click="acceptDialog">确认</button></div></template></section></div>
   </div>
 </template>

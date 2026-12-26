@@ -18,7 +18,7 @@ import webbrowser
 from library import Library, normalize, wechat_deletion_target
 from article_reader import WEBVIEW2_DOWNLOAD, reader_command, webview2_available
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
-from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
+from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, database_candidates, cipher_candidates
 
 
 ROOT = Path(__file__).resolve().parent
@@ -808,8 +808,60 @@ class App(tk.Tk):
         self.after(350, launch)
         self.after(200, self.poll)
 
+    def confirm_database_sync(self):
+        flag = data_directory() / SYNC_GUIDE_FLAG
+        if flag.is_file():
+            return True
+
+        window = tk.Toplevel(self)
+        window.title("数据库同步前的准备")
+        window.transient(self)
+        window.resizable(False, False)
+        panel = ttk.Frame(window, padding=22)
+        panel.pack()
+        ttk.Label(panel, text="1. 请确保已安装 64 位 DB Browser for SQLite / SQLCipher（含 sqlcipher.dll）").pack(anchor="w")
+        ttk.Label(panel, text="拾藏会自动查找常见安装位置。若未找到，请从安装目录选择 sqlcipher.dll。",
+                  wraplength=self.pixels(440)).pack(anchor="w")
+        ttk.Label(panel, text="尚未安装？请手动安装，并确认安装目录中有 sqlcipher.dll。").pack(anchor="w", pady=6)
+        downloads = ttk.Frame(panel)
+        downloads.pack(anchor="w")
+        for label, url in (
+            ("下载 1", "https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi"),
+            ("下载 2", "https://gh-proxy.com/https://github.com/YQisme/assets/releases/download/db-browser-v3.13.1/DB.Browser.for.SQLite-v3.13.1-win64.msi"),
+            ("官方下载", "https://sqlitebrowser.org/dl/"),
+        ):
+            ttk.Button(downloads, text=label, command=lambda link=url: webbrowser.open(link)).pack(side="left", padx=4)
+        ttk.Label(panel, text="2. 选择当前微信账号的收藏数据库", font=(FONT, 10, "bold")).pack(anchor="w", pady=(18, 6))
+        ttk.Label(panel, text="xwechat_files/<账号>/db_storage/favorite/favorite.db").pack(anchor="w")
+        ttk.Label(panel, text="使用多个账号时，请核对所选目录是否对应当前登录的账号。").pack(anchor="w", pady=6)
+        hide = tk.BooleanVar(window)
+        confirmed = False
+
+        def proceed():
+            nonlocal confirmed
+            if hide.get():
+                try:
+                    flag.touch()
+                except OSError as error:
+                    messagebox.showerror("无法保存设置", str(error), parent=window)
+                    return
+            confirmed = True
+            window.destroy()
+
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x", pady=(16, 0))
+        ttk.Checkbutton(actions, text="下次不再提示", variable=hide).pack(side="left")
+        ttk.Button(actions, text="继续", style="Accent.TButton", command=proceed).pack(side="right")
+        ttk.Button(actions, text="取消", command=window.destroy).pack(side="right", padx=8)
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.grab_set()
+        self.wait_window(window)
+        return confirmed
+
     def sync_database(self):
         if self.sync_button.instate(["disabled"]):
+            return
+        if not self.confirm_database_sync():
             return
         candidates = database_candidates() if not self.database_path else []
         initial = self.database_path or (candidates[0] if candidates else None)

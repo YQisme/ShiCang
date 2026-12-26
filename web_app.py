@@ -18,7 +18,7 @@ import webbrowser
 from article_reader import article_url, reader_command, webview2_available, WEBVIEW2_DOWNLOAD
 from window_geometry import remember_window
 from library import Library, normalize, wechat_deletion_target
-from wechat_db import capture_database, database_account, database_candidates, cipher_candidates
+from wechat_db import SYNC_GUIDE_FLAG, capture_database, database_account, database_candidates, cipher_candidates
 from wechat_ui import activate_weixin, capture_favorites, delete_wechat_favorites, current_wechat_account
 
 
@@ -281,7 +281,12 @@ class DesktopAPI:
         threading.Thread(target=worker, daemon=True).start()
         return True
 
-    def sync_database(self):
+    def show_sync_guide(self):
+        return not (self._database.parent / SYNC_GUIDE_FLAG).is_file()
+
+    def sync_database(self, hide_guide=False):
+        if hide_guide:
+            (self._database.parent / SYNC_GUIDE_FLAG).touch()
         import webview
         if self.job_status()['running']:
             return False

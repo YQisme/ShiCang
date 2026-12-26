@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 from library import TYPES
 
 
+SYNC_GUIDE_FLAG = ".hide-database-sync-guide"
+
+
 def database_candidates():
     roots = [Path.home() / 'Documents' / 'xwechat_files']
     roots.extend(Path(f'{letter}:/xwechat_files') for letter in 'CDEFGHIJKLMNOPQRSTUVWXYZ')
