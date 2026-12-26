@@ -11,7 +11,10 @@ Unicode true
 !endif
 
 Name "拾藏"
-OutFile "${OUTPUT_DIR}\Shicang-Setup.exe"
+!ifndef SETUP_NAME
+  !define SETUP_NAME "Shicang-Setup.exe"
+!endif
+OutFile "${OUTPUT_DIR}\${SETUP_NAME}"
 InstallDir "$LOCALAPPDATA\Programs\Shicang"
 InstallDirRegKey HKCU "Software\Shicang" "InstallDir"
 RequestExecutionLevel user
@@ -133,6 +136,27 @@ Section "创建桌面快捷方式"
     SetShellVarContext current
     CreateShortCut "$DESKTOP\拾藏.lnk" "$INSTDIR\Shicang.exe" "" "$INSTDIR\Shicang.exe" 0
 SectionEnd
+
+!ifdef DB_BROWSER_MSI
+Section "DB Browser for SQLite / SQLCipher（数据库同步依赖）"
+    IfSilent done
+    IfFileExists "$PROGRAMFILES64\DB Browser for SQLite\sqlcipher.dll" done
+    IfFileExists "$PROGRAMFILES32\DB Browser for SQLite\sqlcipher.dll" done
+    InitPluginsDir
+    File /oname=$PLUGINSDIR\DBBrowser.msi "${DB_BROWSER_MSI}"
+    ClearErrors
+    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\DBBrowser.msi" /passive /norestart' $0
+    IfErrors failed
+    StrCmp $0 0 done
+    StrCmp $0 3010 reboot
+    failed:
+    MessageBox MB_OK|MB_ICONEXCLAMATION "DB Browser 安装未完成。请在使用数据库同步前手动安装。"
+    Goto done
+    reboot:
+    SetRebootFlag true
+    done:
+SectionEnd
+!endif
 
 Section "Uninstall"
     SetShellVarContext current

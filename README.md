@@ -37,11 +37,11 @@
 
 ### 使用安装版或便携版
 
-已有安装包时，双击 `Shicang-Setup.exe`，按照安装向导完成安装，从开始菜单或桌面快捷方式打开拾藏。使用便携版本时，将程序完整解压到同一个文件夹，双击 `Shicang.exe`，保留 `_internal` 目录。
+已有安装包时，双击 `Shicang-Setup-1.1.2.exe`，按照安装向导完成安装，从开始菜单或桌面快捷方式打开拾藏。使用便携版本时，将程序完整解压到同一个文件夹，双击 `Shicang.exe`，保留 `_internal` 目录。
 
 安装版适用于 Windows x64，包含 Python 运行时和前端资源。使用时无需安装 Node.js。
 
-- 安装包：`dist/Shicang-Setup.exe`。
+- 安装包：`dist/Shicang-Setup-1.1.2.exe`。
 - 便携程序：`dist/Shicang/Shicang.exe`，必须保留同目录的 `_internal` 文件夹。
 - 安装过程中可选择安装目录，默认为 `%LOCALAPPDATA%\Programs\Shicang`。可选择空目录或现有拾藏安装目录；默认路径无需管理员权限。安装程序创建开始菜单快捷方式，并可选择创建桌面快捷方式。
 - 安装版和便携版把收藏数据库保存到 `%LOCALAPPDATA%\Shicang\data\favorites.sqlite3`，卸载或升级软件时保留收藏数据。分发包不包含开发电脑的个人收藏数据库。
@@ -114,6 +114,10 @@ xwechat_files/
 常见位置包括 `%USERPROFILE%\Documents\xwechat_files` 和各磁盘根目录的 `xwechat_files`。如果文件选择窗口已经定位到一个账号目录，仍需检查与当前登录微信是否对应。
 
 #### 如何选择 SQLCipher DLL
+
+Windows 安装版默认勾选 DB Browser for SQLite / SQLCipher 3.13.1，可在组件页取消。安装可能需要管理员授权。已有默认安装目录中的 sqlcipher.dll 时跳过，静默升级和便携版也跳过。卸载拾藏后 DB Browser 独立保留。安装失败时可按以下步骤手动安装。
+
+打包安装版需要已核对的 DB.Browser.for.SQLite-v3.13.1-win64.msi，默认读取用户 Downloads 目录，其他位置可用 `-DbBrowserMsi "D:\安装包\DB.Browser.for.SQLite-v3.13.1-win64.msi"` 指定。脚本检查 SHA-256。
 
 尚未安装时，请手动下载安装并确认安装目录中有 sqlcipher.dll。下载 1 和下载 2 使用相同地址，指向同一份 3.13.1 Windows 64 位安装包。
 
@@ -288,17 +292,19 @@ python app.py
 
 ### 自动升级
 
+安装包和校验文件名包含打包版本号，以下以 1.1.2 为例。新版客户端优先查找带版本号的文件，校验文件返回 404 时尝试旧文件名。为兼容旧客户端，请同时发布同一安装包的副本 Shicang-Setup.exe 和 Shicang-Setup.exe.sha256。
+
 拾藏通过 GitHub 官方 releases/latest 跳转地址识别最新正式版。安装包直连失败时依次尝试 gh-proxy.com 和 ghproxy.net。所有来源均须通过官方发布的 SHA-256 校验。缺少校验文件时，点击提示打开发布页手动下载。
 
 新版桌面界面的安装版默认在启动时检查 GitHub Releases 正式版。发现更高版本后自动下载并校验安装包，左下角显示进度。下载完成后，先关闭内置阅读窗口，等同步结束再退出拾藏，安装程序会在后台更新原安装目录。安装完成后重新打开拾藏。收藏库仍保存在独立的数据目录。可在左下角关闭「自动升级」，设置会保留。检查失败可点击提示重试。便携版只检查新版并提供发布页入口，源码版和兼容界面不检查。
 
-需要能访问 GitHub。打包时可用 -Version 指定三段数字版本号（例如 1.1.2），省略时使用默认版本 1.1.1，构建安装包并在 [GitHub Releases](https://github.com/YQisme/ShiCang/releases) 发布对应的 `v主版本.次版本.修订号` 正式标签，上传 `Shicang-Setup.exe`。Windows 打包脚本会在安装包旁生成校验文件。请同时上传 Shicang-Setup.exe.sha256，文件仅包含安装包的 64 位十六进制 SHA-256 摘要。未发布新版时不会触发安装。升级过程中若仍有阅读窗口占用程序，安装会中止，下次启动可重新检查。
+需要能访问 GitHub。打包时可用 -Version 指定三段数字版本号（例如 1.1.2），省略时使用默认版本 1.1.1，构建安装包并在 [GitHub Releases](https://github.com/YQisme/ShiCang/releases) 发布对应的 `v主版本.次版本.修订号` 正式标签，上传 `Shicang-Setup-1.1.2.exe`。Windows 打包脚本会在安装包旁生成校验文件。请同时上传 Shicang-Setup-1.1.2.exe.sha256，文件仅包含安装包的 64 位十六进制 SHA-256 摘要。未发布新版时不会触发安装。升级过程中若仍有阅读窗口占用程序，安装会中止，下次启动可重新检查。
 
 ### Windows 打包与分发
 
 项目支持构建 Windows x64 独立程序和 NSIS 安装包。轻量安装包包含 Python 运行时、UI Automation 依赖和阅读器程序，内置阅读器复用系统 WebView2 Runtime。
 
-- 安装包：`dist/Shicang-Setup.exe`。
+- 安装包：`dist/Shicang-Setup-1.1.2.exe`。
 - 便携程序：`dist/Shicang/Shicang.exe`，必须保留同目录的 `_internal` 文件夹。
 - 当前构建未进行代码签名。
 - 安装包、主程序和快捷方式使用 `assets/logo.ico` 中的拾藏图标；升级安装后若 Windows 仍显示旧图标，可刷新资源管理器。

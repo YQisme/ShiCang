@@ -35,14 +35,17 @@ def latest_release():
 
 
 def download(tag, folder):
-    url = f"{RELEASES}/download/{tag}/{INSTALLER}"
-    try:
-        with urlopen(url + ".sha256", timeout=12) as response:
-            digest = response.read(1024).decode("ascii").strip().lower()
-    except HTTPError as error:
-        if error.code == 404:
-            return None
-        raise
+    for name in (f"Shicang-Setup-{tag.lstrip('v')}.exe", INSTALLER):
+        url = f"{RELEASES}/download/{tag}/{name}"
+        try:
+            with urlopen(url + ".sha256", timeout=12) as response:
+                digest = response.read(1024).decode("ascii").strip().lower()
+            break
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+    else:
+        return None
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("安装包校验值无效")
     for prefix in ("", "https://gh-proxy.com/", "https://ghproxy.net/"):
